@@ -1,5 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { Integration } from '../models/Integration';
+import { User } from '../models/User';
+import { LEGACY_DEMO_EMAIL } from '../services/demoPolicy';
 import { AuthRequest } from '../middleware/auth';
 import { IntegrationError } from '../integrations/errors';
 import { assertHttpUrl } from '../integrations/http';
@@ -438,6 +440,11 @@ export const oauthCallback = async (req: Request, res: Response): Promise<void> 
       targetFrontend = returnTo;
     }
     res.clearCookie(STATE_COOKIE, { path: '/api/apps' });
+
+    if (!await User.exists({ _id: userId, expiresAt: null, email: { $ne: LEGACY_DEMO_EMAIL } })) {
+      back({ app: appId, error: 'invalid_account' });
+      return;
+    }
 
     const credentials = await exchangeCode(appId, code);
 

@@ -5,6 +5,7 @@ import { DashboardLayout } from './layouts/DashboardLayout';
 
 // Pages
 import { LandingPage } from './pages/LandingPage';
+import { DemoPage } from './pages/DemoPage';
 import { LoginPage } from './pages/LoginPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { DashboardPage } from './pages/DashboardPage';
@@ -57,6 +58,7 @@ export const App: React.FC = () => {
         <Routes>
           {/* Public Landing Page */}
           <Route path="/" element={<LandingPage />} />
+          <Route path="/demo" element={<DemoPage />} />
 
           {/* Auth Routes */}
           <Route

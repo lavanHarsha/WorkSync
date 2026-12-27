@@ -399,12 +399,14 @@ export const SettingsPage: React.FC = () => {
                 <input
                   type="text"
                   readOnly
-                  value={user?.webhookKey || 'ws_live_key_sample'}
+                  value={user?.demoExpiresAt ? '' : (user?.webhookKey ?? '')}
+                  placeholder={user?.demoExpiresAt ? 'Available with a regular account' : undefined}
                   className="w-full px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-mono text-slate-800"
                 />
                 <button
                   type="button"
                   onClick={handleCopyWebhookKey}
+                  disabled={Boolean(user?.demoExpiresAt) || !user?.webhookKey}
                   className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 shrink-0"
                 >
                   {copiedKey ? <Check size={14} /> : <Copy size={14} />}

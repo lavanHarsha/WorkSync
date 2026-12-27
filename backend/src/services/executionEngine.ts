@@ -2,10 +2,15 @@ import { IWorkflow, Workflow } from '../models/Workflow';
 import { Execution, IExecution } from '../models/Execution';
 import { IExecutionStepLog } from '../types';
 import { executeIntegrationAction, hasRealIntegration } from '../integrations';
+import { redactText, traceDiff, tracePayload } from '../utils/traceRedaction';
 
 export interface ExecutionOptions {
   customTriggerData?: Record<string, any>;
   isLiveWebhook?: boolean;
+  useExactTriggerData?: boolean;
+  runId?: string;
+  returnFailure?: boolean;
+  simulate?: boolean;
 }
 
 export class ExecutionEngine {
@@ -279,7 +284,8 @@ export class ExecutionEngine {
   public static async executeActionMock(
     workflow: IWorkflow,
     interpolatedParams: Record<string, any>,
-    triggerData: Record<string, any>
+    triggerData: Record<string, any>,
+    runId?: string,
   ): Promise<{ success: boolean; data: Record<string, any>; message: string; error?: string }> {
     const { app, action } = workflow.action;
     const now = new Date().toISOString();
@@ -288,6 +294,7 @@ export class ExecutionEngine {
       // Real dispatch. Failures throw IntegrationError (see integrations/errors.ts) and are
       // intentionally not swallowed here so retry/backoff logic can inspect `.retryable`.
       const params: Record<string, any> = { ...interpolatedParams };
+      if (app === 'webhook' && runId) params.idempotencyKey = runId;
       if (!params.message && ['slack', 'discord', 'teams', 'gmail'].includes(app)) {
         params.message = `WorkSync trigger fired for ${workflow.name}`;
       }
@@ -315,25 +322,28 @@ export class ExecutionEngine {
   }
 
   /**
-   * Main entry point to run or test a workflow
+   * Produce a single attempt result. Queue workers own the durable run transitions.
    */
-  public static async executeWorkflow(
+  public static async executeAttempt(
     workflow: IWorkflow,
-    userId: string,
     options: ExecutionOptions = {}
-  ): Promise<IExecution> {
+  ) {
     const startTime = Date.now();
+    const startTimer = performance.now();
+    const mode = options.simulate || workflow.sandbox ? 'simulation' as const : 'live' as const;
     const logs: IExecutionStepLog[] = [];
 
     // Step 1: Trigger step
-    const triggerData = options.isLiveWebhook
+    const triggerData = options.useExactTriggerData || options.isLiveWebhook
       ? options.customTriggerData || {}
       : this.generateSimulatedTriggerData(workflow, options.customTriggerData);
 
     // Provide user-friendly trigger title per requirement:
     // e.g. "New email received" for Gmail -> New Email
     let triggerTitle = 'Trigger event detected';
-    if (workflow.trigger.app === 'gmail') {
+    if (mode === 'simulation') {
+      triggerTitle = 'Simulated trigger event';
+    } else if (workflow.trigger.app === 'gmail') {
       triggerTitle = 'New email received';
     } else if (workflow.trigger.app === 'google_forms') {
       triggerTitle = 'New form response received';
@@ -357,78 +367,78 @@ export class ExecutionEngine {
       status: 'success',
       message: `${workflow.trigger.app.toUpperCase()}: ${workflow.trigger.event} captured event data successfully.`,
       timestamp: new Date(),
-      data: triggerData,
+      data: tracePayload(triggerData),
+      durationMs: performance.now() - startTimer,
+      diff: traceDiff(undefined, triggerData),
     });
 
-    // Step 2: Condition / Processing step
+    const conditionStarted = performance.now();
+    const conditionResult = this.evaluateConditions(workflow.conditions, triggerData);
     logs.push({
       step: 'condition',
-      title: 'Workflow Processing',
-      status: 'success',
-      message: 'Processing payload and evaluating workflow rules and conditions.',
+      title: 'Condition check',
+      status: conditionResult.passed ? 'success' : 'skipped',
+      message: conditionResult.passed ? 'Condition passed' : 'Workflow conditions were not satisfied.',
       timestamp: new Date(),
+      durationMs: performance.now() - conditionStarted,
+      diff: traceDiff(undefined, { passed: conditionResult.passed }),
     });
 
-    const conditionResult = this.evaluateConditions(workflow.conditions, triggerData);
     if (!conditionResult.passed) {
+      const reason = 'Workflow conditions were not satisfied.';
       logs.push({
-        step: 'condition',
-        title: 'Condition filter halted workflow',
+        step: 'action',
+        title: 'Action skipped',
         status: 'skipped',
-        message: conditionResult.reason || 'Workflow conditions were not satisfied.',
+        message: reason,
         timestamp: new Date(),
       });
 
       const endTime = Date.now();
-      const execution = await Execution.create({
-        workflowId: workflow._id,
-        userId,
-        triggerData,
-        actionData: { skipped: true, reason: conditionResult.reason },
-        status: 'success', // Finished without fatal crash, but skipped
+      return {
+        triggerData: tracePayload(triggerData),
+        actionData: { skipped: true, reason },
+        status: 'skipped' as const,
+        mode,
+        error: undefined,
+        actionError: undefined,
         startedAt: new Date(startTime),
         completedAt: new Date(endTime),
-        duration: endTime - startTime,
+        duration: Math.round(performance.now() - startTimer),
         logs,
-      });
-
-      await Workflow.findByIdAndUpdate(workflow._id, {
-        $inc: { executionCount: 1 },
-        lastExecutedAt: new Date(endTime),
-      });
-
-      return execution;
+      };
     }
 
-    // Step 3: Interpolate action parameters
-    const interpolatedParams = this.interpolateVariables(
-      workflow.action.parameters || {},
-      triggerData
-    );
-
-    // Step 4: Action step
+    const actionStarted = performance.now();
+    let interpolatedParams;
+    let traceInput;
     let actionResult;
-    let executionStatus: 'success' | 'failed' = 'success';
+    let executionStatus: 'succeeded' | 'failed' = 'succeeded';
     let errorMessage: string | undefined = undefined;
     let actionError: any = undefined;
 
     try {
-      actionResult = await this.executeActionMock(workflow, interpolatedParams, triggerData);
+      interpolatedParams = this.interpolateVariables(workflow.action.parameters || {}, triggerData);
+      traceInput = this.interpolateVariables(tracePayload(workflow.action.parameters), tracePayload(triggerData));
+      actionResult = mode === 'simulation'
+        ? { success: true, message: 'Action simulated', data: { simulated: true, app: workflow.action.app, action: workflow.action.action } }
+        : await this.executeActionMock(workflow, interpolatedParams, triggerData, options.runId);
+      if (!actionResult.success) throw new Error(actionResult.message);
 
-      // Prompt specifically requested:
-      // Gmail -> Slack: "New email received" then "Slack notification sent successfully"
       logs.push({
         step: 'action',
-        title: actionResult.message,
+        title: redactText(actionResult.message),
         status: actionResult.success ? 'success' : 'failed',
-        message: `${workflow.action.app.toUpperCase()}: ${workflow.action.action} finished with status 200 OK.`,
+        message: `${workflow.action.app.toUpperCase()}: ${workflow.action.action} finished.`,
         timestamp: new Date(),
-        data: actionResult.data,
+        data: tracePayload(actionResult.data),
+        durationMs: performance.now() - actionStarted,
+        diff: traceDiff(traceInput, actionResult.data),
       });
     } catch (err: any) {
       actionError = err;
       executionStatus = 'failed';
-      const errText = err.message || 'Action step execution failed';
+      const errText = redactText(err.message || 'Action step execution failed');
       errorMessage = errText;
       logs.push({
         step: 'action',
@@ -437,33 +447,53 @@ export class ExecutionEngine {
         message: errText,
         timestamp: new Date(),
         data: { error: errText },
+        durationMs: performance.now() - actionStarted,
+        diff: traceDiff(traceInput, { error: errText }),
       });
     }
 
     const endTime = Date.now();
-    const duration = endTime - startTime;
+    const duration = Math.round(performance.now() - startTimer);
 
-    // Create MongoDB Execution record
-    const execution = await Execution.create({
-      workflowId: workflow._id,
-      userId,
-      triggerData,
-      actionData: actionResult?.data || {},
+    return {
+      triggerData: tracePayload(triggerData),
+      actionData: tracePayload(actionResult?.data),
       status: executionStatus,
+      mode,
       error: errorMessage,
+      actionError,
       startedAt: new Date(startTime),
       completedAt: new Date(endTime),
       duration,
       logs,
+    };
+  }
+
+  public static async executeWorkflow(
+    workflow: IWorkflow,
+    userId: string,
+    options: ExecutionOptions = {},
+  ): Promise<IExecution> {
+    const { actionError, ...result } = await this.executeAttempt(workflow, options);
+    const execution = await Execution.create({
+      ...result,
+      workflowId: workflow._id,
+      userId,
+      expiresAt: workflow.expiresAt,
+      attemptCount: 1,
+      attempts: [{
+        number: 1, status: result.status, startedAt: result.startedAt, completedAt: result.completedAt,
+        duration: result.duration, logs: result.logs, error: result.error,
+      }],
     });
 
     // Update workflow metrics
     await Workflow.findByIdAndUpdate(workflow._id, {
       $inc: { executionCount: 1 },
-      lastExecutedAt: new Date(endTime),
+      lastExecutedAt: result.completedAt,
     });
 
-    if (actionError) {
+    if (actionError && !options.returnFailure) {
       throw actionError;
     }
 

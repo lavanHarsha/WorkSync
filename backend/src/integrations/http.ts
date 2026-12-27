@@ -92,8 +92,7 @@ export const safeRequest = async (app: string, config: AxiosRequestConfig): Prom
     });
 
     if (res.status < 200 || res.status >= 300) {
-      const detail = typeof res.data === 'string' ? res.data : undefined;
-      throw fromHttpStatus(app, res.status, detail, res.headers?.['retry-after']);
+      throw fromHttpStatus(app, res.status, res.headers?.['retry-after']);
     }
     return { status: res.status, headers: res.headers as Record<string, any>, data: res.data };
   } catch (err: any) {

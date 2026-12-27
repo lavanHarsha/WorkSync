@@ -1,219 +1,50 @@
-# BullMQ Job Queue & Scheduler Implementation
+# Workflow execution and delivery
 
-## Overview
-This implementation replaces synchronous workflow execution with a production-grade queue system using BullMQ and Redis. All workflows now execute asynchronously through a job queue with automatic retries, scheduling support, and status tracking.
+Webhook requests, provider polls, and cron ticks create Mongo execution records before dispatching BullMQ jobs. A receipt is uniquely identified by `(userId, workflowId, source, eventKey)` when `eventKey` is a string. Each queued execution uses `run-<Mongo execution ID>` as its BullMQ job ID. Redis carries the run ID and retry offset. The execution record holds encrypted input until the run reaches a terminal state.
 
-## Architecture
+## Webhooks and polling
 
-### Components
+- `POST /api/workflows/webhook/:webhookId` verifies `X-WorkSync-Signature` against the exact accepted JSON request bytes. Clients can also authenticate with `X-WorkSync-Secret`. Compressed JSON requests are rejected. The legacy `?secret=` form remains supported for existing callers. Use the header for new integrations.
+- Send an `Idempotency-Key` per delivery. The API returns `202` with `jobs[].executionId` and `jobs[].jobId`. The same key and bytes return the original IDs. The same key with different bytes returns `409`. An authenticated request without a key creates a new execution.
+- BullMQ schedules one provider sweep per configured poll interval. Manual polls share the same receipt logic. A poll advances `cursorRevision` and the cursor only after Mongo accepts the batch. A competing cursor change or trigger edit invalidates the old revision. Provider fetch limits and cursor semantics still bound which upstream events a connector can observe.
+- Clearing history sets `clearedAt`. History and analytics omit archived records, and the receipt stays in Mongo for deduplication. Deleting a workflow also archives its executions. There is no automatic archival purge in this phase.
 
-1. **Queue** (`src/queues/executionQueue.ts`)
-   - BullMQ queue named `workflow-execution`
-   - Handles job enqueueing, scheduling, and status queries
-   - Configured with exponential backoff (3 retries starting at 2s)
-   - Job retention: 24h for completed, 7d for failed
+## Execution states and recovery
 
-2. **Worker** (`src/workers/executionWorker.ts`)
-   - Processes jobs from the queue
-   - Calls `ExecutionEngine.executeWorkflow()` 
-   - Creates execution records with job tracking
-   - Handles failures and retries automatically
-   - Concurrency: 5 jobs, rate limit: 10/sec
+| State | Meaning |
+| --- | --- |
+| `pending` | Mongo accepted the event. Redis dispatch is due or leased. |
+| `queued` | Redis acknowledged the job. The worker has yet to claim the attempt. |
+| `running` | A worker atomically claimed the run and opened an attempt entry. |
+| `retrying` | A retryable action failed and another attempt is due. |
+| `succeeded` | The action completed. |
+| `failed` | The action failed permanently, exhausted its attempts, or the worker lost confirmation of its outcome. |
+| `skipped` | The condition rejected the event or the workflow was paused or removed before execution. |
 
-3. **Scheduler Helper** (`src/services/schedulerHelper.ts`)
-   - Converts schedule frequencies to cron patterns
-   - Supports: hourly, daily, weekly, monthly
+At startup and every 30 seconds, the dispatcher leases at most 25 due records per pass with `nextDispatchAt`. An ambiguous Redis write leaves the lease in place for 30 seconds. Redis rejects a duplicate job ID while the original job exists. The dispatcher rechecks acknowledged or interrupted runs after five minutes. It can requeue a missing job for a queued or retrying run. A running job whose outcome cannot be confirmed fails with an explicit reason. The dispatcher uses single-document atomic updates and runs against standalone MongoDB.
 
-## API Changes
+Retryable failures receive three total attempts, with 2-second and 4-second exponential delays. Permanent integration failures use BullMQ `UnrecoverableError`. The attempt journal and terminal outcome stay in Mongo after Redis removes the job. Outbound HTTP webhook actions supply the run ID as the default `Idempotency-Key`. The receiver controls whether repeated delivery can repeat the external side effect.
 
-### Workflow Execution (202 Accepted)
-**Before:** `POST /api/workflows/:id/test` returned completed execution (200)
-**After:** Returns 202 Accepted with job tracking info
+View the authoritative state at `GET /api/history/:id/status` and the attempt journal at `GET /api/history/:id`. Historical records using `success` remain readable. `POST /api/workflows/:id/test` returns its inline execution with HTTP `200`.
 
-```json
-{
-  "success": true,
-  "message": "Workflow execution queued",
-  "jobId": "12345",
-  "executionId": "67890",
-  "statusUrl": "/api/executions/67890/status"
-}
+## Run the integration suite
+
+From the repository root with Node 24 and Docker running:
+
+```sh
+npm ci --prefix backend
+docker compose -f compose.integration.yml up -d --wait
+npm test --prefix backend
+npm run test:integration --prefix backend
+docker compose -f compose.integration.yml down
 ```
 
-### Webhook Ingestion (202 Accepted)
-**Before:** `POST /webhook/:webhookId` executed synchronously (200)
-**After:** Returns 202 Accepted with job array
+The suite uses loopback connections, a fresh Mongo database, and a fresh Redis prefix per suite. GitHub Actions starts disposable MongoDB 7 and Redis 7 service containers and runs both test suites. Provider reads and the outbound HTTP transport use fixtures. The local Compose stack maps Mongo to `27018` and Redis to `6380`.
 
-```json
-{
-  "success": true,
-  "message": "Queued 1 workflow execution(s)",
-  "jobs": [{
-    "jobId": "12345",
-    "executionId": "67890",
-    "statusUrl": "/api/executions/67890/status"
-  }]
-}
-```
+## Demo workspace and API docs
 
-### Status Polling
-**NEW:** `GET /api/executions/:id/status`
+`POST /api/auth/demo` provisions a one-hour sandbox workspace. Demo documents share an expiry and Mongo TTL indexes clean them up asynchronously. Access and refresh tokens are capped by the same expiry. The demo endpoint allows five new workspaces per IP in ten minutes. Set `ENABLE_DEMO_MODE=false` on the backend to turn off provisioning.
 
-Returns real-time execution status:
-```json
-{
-  "success": true,
-  "executionId": "67890",
-  "status": "running",  // queued → running → success/failed
-  "jobStatus": "active",
-  "progress": 25,
-  "startedAt": "2026-10-22T18:00:00.000Z",
-  "completedAt": null,
-  "duration": null,
-  "error": null
-}
-```
+The frontend uses `/api` by default. Keep the Vercel API rewrite pointed at the Render backend for same-origin cookies. The landing page starts a readiness probe, and the demo preview stays available while the API wakes. The scheduled [demo health probe](../.github/workflows/demo-health.yml) runs only when `WORKSYNC_KEEPALIVE_ENABLED=true` is set as a GitHub Actions repository variable. Its scheduled window is 08:07 to 11:57 UTC on weekdays. Manual runs are available independently of the schedule.
 
-## Execution Status Flow
-
-1. **queued** - Job added to queue, waiting to be picked up
-2. **running** - Worker is actively executing the workflow
-3. **success** - Workflow completed successfully
-4. **failed** - Workflow failed after all retry attempts
-
-## Schedule Implementation
-
-### Create/Update Workflow
-When `trigger.app === 'schedule'` and workflow is enabled:
-- Converts frequency to cron pattern
-- Registers repeatable job in BullMQ
-- Jobs fire automatically based on schedule
-
-### Toggle Workflow
-- **Enable:** Registers scheduled job if schedule trigger
-- **Disable:** Removes scheduled job from queue
-
-### Delete Workflow
-- Automatically removes any scheduled jobs
-- Cleans up all related execution history
-
-### Cron Patterns
-- `every_hour`: `0 * * * *` (top of every hour)
-- `every_day`: `0 9 * * *` (9:00 AM daily)
-- `every_week`: `0 9 * * 1` (9:00 AM every Monday)
-- `every_month`: `0 9 1 * *` (9:00 AM first of month)
-
-## Database Changes
-
-### Execution Model
-Added fields:
-- `jobId` (string, indexed) - BullMQ job ID for tracking
-- `isScheduled` (boolean) - Flag for schedule-triggered executions
-- `status` enum extended: `'queued'` added alongside success/running/failed
-
-## Environment Variables
-
-Added to `.env.example`:
-```
-REDIS_URL=redis://localhost:6379
-```
-
-## Setup Instructions
-
-1. **Install Dependencies:**
-   ```bash
-   cd backend
-   npm install bullmq ioredis
-   ```
-
-2. **Start Redis:**
-   ```bash
-   # Using Docker
-   docker run -d -p 6379:6379 redis:7-alpine
-   
-   # Or locally
-   redis-server
-   ```
-
-3. **Update .env:**
-   ```
-   REDIS_URL=redis://localhost:6379
-   ```
-
-4. **Start Server:**
-   ```bash
-   npm run dev
-   ```
-   Worker starts automatically with the server.
-
-## Integration Notes
-
-### ExecutionEngine Interface (Stable)
-The `ExecutionEngine.executeWorkflow()` method signature remains unchanged:
-```typescript
-public static async executeWorkflow(
-  workflow: IWorkflow,
-  userId: string,
-  options: ExecutionOptions = {}
-): Promise<IExecution>
-```
-
-Agent C integrations continue working as-is. The only change is that HTTP handlers now enqueue jobs instead of calling ExecutionEngine directly.
-
-### Monitoring
-
-Worker logs to console:
-- `[Worker] Processing job {jobId} for workflow {workflowId}`
-- `[Worker] Job {jobId} completed successfully`
-- `[Worker] Job {jobId} failed with error: {error}`
-
-### Error Handling
-
-BullMQ automatic retry on failure:
-1. **Attempt 1:** Immediate
-2. **Attempt 2:** After 2 seconds
-3. **Attempt 3:** After 4 seconds (exponential backoff)
-4. **Final:** Job marked failed, execution record created with error
-
-## Testing
-
-### Manual Test Flow
-1. Create/update workflow with schedule trigger
-2. Check Redis for repeatable job: `KEYS *schedule:*`
-3. Trigger test execution: `POST /api/workflows/:id/test`
-4. Poll status: `GET /api/executions/:id/status`
-5. Verify execution completed in database
-
-### Webhook Test
-```bash
-curl -X POST http://localhost:5000/webhook/wh_test123 \
-  -H "Content-Type: application/json" \
-  -d '{"test": "data"}'
-```
-
-Expected: 202 response with job tracking info
-
-## Files Modified
-
-### New Files
-- `backend/src/queues/executionQueue.ts`
-- `backend/src/workers/executionWorker.ts`
-- `backend/src/services/schedulerHelper.ts`
-- `backend/.env.example` (updated)
-
-### Modified Files
-- `backend/src/controllers/workflowController.ts` - Added queue calls, schedule management
-- `backend/src/controllers/executionController.ts` - Added status endpoint
-- `backend/src/routes/executionRoutes.ts` - Added status route
-- `backend/src/models/Execution.ts` - Added jobId, isScheduled fields
-- `backend/src/types/index.ts` - Added 'queued' status
-- `backend/src/server.ts` - Import worker, expose REDIS_URL
-- `backend/package.json` - Added bullmq, ioredis dependencies
-
-## Production Considerations
-
-1. **Redis Persistence:** Configure Redis with AOF or RDB for job durability
-2. **Worker Scaling:** Run multiple worker processes for higher throughput
-3. **Monitoring:** Use BullMQ Board or custom dashboards
-4. **Job Retention:** Adjust retention policies based on audit requirements
-5. **Error Alerts:** Hook into worker error events for monitoring
+Live and simulated steps record measured node durations and redacted field diffs. Each stored diff is capped at 16 KB. Seeded execution history is labeled as sample data with no measured timing. Swagger UI is available at `/api/docs` and the OpenAPI 3.1 document at `/api/docs/openapi.json`.

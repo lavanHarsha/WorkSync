@@ -13,6 +13,7 @@ export interface IUser extends Document {
   webhookKey: string;
   /** SHA-256 of the current refresh token (null when logged out) */
   refreshTokenHash?: string | null;
+  expiresAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -59,10 +60,13 @@ const userSchema = new Schema<IUser>(
       default: null,
       select: false,
     },
+    expiresAt: Date,
   },
   {
     timestamps: true,
   }
 );
+
+userSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 export const User = mongoose.model<IUser>('User', userSchema);

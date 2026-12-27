@@ -16,10 +16,6 @@ const getApiBase = (): string => {
     }
     return clean;
   }
-  // In production cloud environments, fallback to the live Render backend
-  if (import.meta.env.PROD) {
-    return 'https://worksync-fobf.onrender.com/api';
-  }
   return '/api';
 };
 
@@ -67,14 +63,14 @@ class ApiService {
       if (!this.isRefreshing) {
         this.isRefreshing = true;
         try {
-          const refreshRes = await this.refresh();
+          const refreshRes = await this.refresh(options.signal ?? undefined);
           if (refreshRes.success && refreshRes.token) {
             this.setToken(refreshRes.token);
             this.isRefreshing = false;
             return this.request<T>(endpoint, options, true);
           }
         } catch {
-          this.setToken(null);
+          if (!options.signal?.aborted) this.setToken(null);
         } finally {
           this.isRefreshing = false;
         }
@@ -92,7 +88,7 @@ class ApiService {
     } else {
       const text = await response.text();
       if (!response.ok) {
-        throw new Error(text || `Server responded with status ${response.status}`);
+        throw new Error(`The API returned HTTP ${response.status}. Please try again.`);
       }
       data = { success: true, message: text };
     }
@@ -119,15 +115,17 @@ class ApiService {
     });
   }
 
-  async demoLogin() {
+  async demoLogin(signal?: AbortSignal) {
     return this.request<{ success: boolean; token: string; user: IUser }>('/auth/demo', {
       method: 'POST',
+      signal,
     });
   }
 
-  async refresh() {
+  async refresh(signal?: AbortSignal) {
     return this.request<{ success: boolean; token: string }>('/auth/refresh', {
       method: 'POST',
+      signal,
     });
   }
 
@@ -137,8 +135,17 @@ class ApiService {
     });
   }
 
-  async getMe() {
-    return this.request<{ success: boolean; user: IUser }>('/auth/me');
+  async getMe(signal?: AbortSignal) {
+    return this.request<{ success: boolean; user: IUser }>('/auth/me', { signal });
+  }
+
+  async isDemoReady() {
+    const response = await fetch(`${API_BASE}/health`, {
+      cache: 'no-store', signal: AbortSignal.timeout(8000),
+    });
+    if (![200, 503].includes(response.status) || !response.headers.get('content-type')?.includes('application/json')) return false;
+    const health = await response.json();
+    return health.database === 'connected';
   }
 
   async updateProfile(body: { name: string }) {
@@ -256,8 +263,8 @@ class ApiService {
     }>(`/history${queryString}`);
   }
 
-  async getExecution(id: string) {
-    return this.request<{ success: boolean; execution: IExecution }>(`/history/${id}`);
+  async getExecution(id: string, signal?: AbortSignal) {
+    return this.request<{ success: boolean; execution: IExecution }>(`/history/${id}`, { signal });
   }
 
   async clearHistory() {

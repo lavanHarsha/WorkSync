@@ -13,9 +13,10 @@ export const getDashboardStats = async (req: AuthRequest, res: Response, next: N
     const inactiveWorkflows = totalWorkflows - activeWorkflows;
 
     // Execution counts
-    const totalExecutions = await Execution.countDocuments({ userId });
-    const successfulExecutions = await Execution.countDocuments({ userId, status: 'success' });
-    const failedExecutions = await Execution.countDocuments({ userId, status: 'failed' });
+    const visible = { userId, clearedAt: null };
+    const totalExecutions = await Execution.countDocuments(visible);
+    const successfulExecutions = await Execution.countDocuments({ ...visible, status: { $in: ['success', 'succeeded'] } });
+    const failedExecutions = await Execution.countDocuments({ ...visible, status: 'failed' });
 
     // Recent workflows
     const recentWorkflows = await Workflow.find({ userId })
@@ -23,8 +24,9 @@ export const getDashboardStats = async (req: AuthRequest, res: Response, next: N
       .limit(5);
 
     // Recent executions
-    const recentExecutions = await Execution.find({ userId })
-      .populate('workflowId', 'name trigger action')
+    const recentExecutions = await Execution.find(visible)
+      .select('-attempts')
+      .populate('workflowId', 'name trigger.app trigger.event action.app action.action')
       .sort({ startedAt: -1 })
       .limit(6);
 
@@ -34,9 +36,9 @@ export const getDashboardStats = async (req: AuthRequest, res: Response, next: N
     sevenDaysAgo.setHours(0, 0, 0, 0);
 
     const executionsLast7Days = await Execution.find({
-      userId,
+      ...visible,
       startedAt: { $gte: sevenDaysAgo },
-    });
+    }).select('startedAt status');
 
     // Group by day format 'YYYY-MM-DD'
     const daysMap: Record<string, { date: string; day: string; success: number; failed: number; total: number }> = {};
@@ -52,7 +54,7 @@ export const getDashboardStats = async (req: AuthRequest, res: Response, next: N
       const key = new Date(exec.startedAt).toISOString().split('T')[0];
       if (daysMap[key]) {
         daysMap[key].total += 1;
-        if (exec.status === 'success') daysMap[key].success += 1;
+        if (exec.status === 'success' || exec.status === 'succeeded') daysMap[key].success += 1;
         if (exec.status === 'failed') daysMap[key].failed += 1;
       }
     });

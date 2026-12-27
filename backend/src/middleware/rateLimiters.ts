@@ -11,6 +11,14 @@ export const authLimiter = rateLimit({
   message: handler('Too many attempts. Please try again in 15 minutes.'),
 });
 
+export const demoLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 5,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: handler('Too many demo requests. Please try again in 10 minutes.'),
+});
+
 // 60 requests / min per IP for public webhook ingestion
 export const webhookLimiter = rateLimit({
   windowMs: 60 * 1000,

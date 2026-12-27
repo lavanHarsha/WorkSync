@@ -1,174 +1,154 @@
-import { Worker, Job, UnrecoverableError } from 'bullmq';
-import { ExecutionJobData, createRedisConnection } from '../queues/executionQueue';
-import { ExecutionEngine } from '../services/executionEngine';
+import { Job, UnrecoverableError, Worker } from 'bullmq';
+import { Execution, ExecutionAttempt } from '../models/Execution';
 import { Workflow } from '../models/Workflow';
-import { Execution } from '../models/Execution';
 import { IntegrationError } from '../integrations/errors';
+import {
+  createRedisConnection, EXECUTION_QUEUE_NAME, EXECUTION_QUEUE_PREFIX, ExecutionJobData,
+  runBackoff, RUN_ATTEMPTS,
+} from '../queues/executionQueue';
+import { acceptExecution, dispatchExecutions, RUN_RECHECK_MS } from '../services/executionDispatch';
+import { ExecutionEngine, ExecutionOptions } from '../services/executionEngine';
 import { runTriggerPoll } from '../services/triggerPoller';
+import { decrypt } from '../utils/crypto';
 import logger from '../utils/logger';
 
-const redisConnection = createRedisConnection('worker');
+async function executeRun(runId: string) {
+  const run = await Execution.findById(runId).select('+dispatchInput');
+  if (!run) throw new UnrecoverableError('Execution record is missing');
+  if (run.status === 'succeeded' || run.status === 'skipped') return { runId, status: run.status };
+  if (run.status === 'failed') throw new UnrecoverableError(run.error || 'Execution already failed');
 
-/**
- * Worker that processes workflow execution jobs
- */
-export const executionWorker = new Worker<ExecutionJobData>(
-  'workflow-execution',
-  async (job: Job<ExecutionJobData>) => {
-    // Recurring sweep that watches Gmail/Sheets/Forms/GitHub/Notion for new items
-    if (job.name === 'poll-triggers') {
-      const result = await runTriggerPoll();
-      if (result.polled > 0) logger.info(result, 'Trigger poll sweep finished');
-      return result;
-    }
+  if (run.status === 'running') {
+    // BullMQ can redeliver a stalled job. Its external action may already have taken effect.
+    const error = 'Worker stopped before confirming the action outcome';
+    const completedAt = new Date();
+    await Execution.updateOne({ _id: runId, status: 'running', attemptCount: run.attemptCount }, {
+      $set: {
+        status: 'failed', error, completedAt,
+        'attempts.$[active].status': 'failed', 'attempts.$[active].error': error,
+        'attempts.$[active].completedAt': completedAt,
+      },
+      $unset: { dispatchInput: 1, nextDispatchAt: 1 },
+    }, { arrayFilters: [{ 'active.status': 'running' }] });
+    throw new UnrecoverableError(error);
+  }
 
-    const { workflowId, userId, customTriggerData, isLiveWebhook, isScheduled } = job.data;
+  const workflow = await Workflow.findOne({ _id: run.workflowId, userId: run.userId, enabled: true, sandbox: { $ne: true } });
+  const ready = { _id: runId, status: { $in: ['pending', 'queued', 'retrying'] }, attemptCount: run.attemptCount };
+  const startedAt = new Date();
+  if (!workflow) {
+    await Execution.updateOne(ready, {
+      $set: { status: 'skipped', completedAt: startedAt, error: 'Workflow is disabled or has been removed' },
+      $unset: { dispatchInput: 1, nextDispatchAt: 1 },
+    });
+    return { runId, status: 'skipped' };
+  }
 
-    console.log(`[Worker] Processing job ${job.id} for workflow ${workflowId}`);
+  const number = (run.attemptCount ?? 0) + 1;
+  const attempt: ExecutionAttempt = { number, status: 'running', startedAt };
+  const runStartedAt = number === 1 ? startedAt : run.startedAt;
+  const claim = await Execution.updateOne(ready, {
+    $set: { status: 'running', startedAt: runStartedAt, nextDispatchAt: new Date(startedAt.getTime() + RUN_RECHECK_MS) },
+    $inc: { attemptCount: 1 },
+    $push: { attempts: attempt },
+  });
+  if (!claim.modifiedCount) return { runId };
 
-    try {
-      // Fetch the workflow
-      const workflow = await Workflow.findById(workflowId);
+  const active = { _id: runId, status: 'running', attemptCount: number, 'attempts.number': number };
+  let result;
+  try {
+    const input: ExecutionOptions = run.dispatchInput ? JSON.parse(decrypt(run.dispatchInput)) : {};
+    result = await ExecutionEngine.executeAttempt(workflow, { ...input, runId });
+  } catch (error) {
+    const completedAt = new Date();
+    const message = 'Execution failed before an action result could be recorded';
+    await Execution.updateOne(active, {
+      $set: { status: 'failed', completedAt, error: message, 'attempts.$': { ...attempt, status: 'failed', completedAt, error: message } },
+      $unset: { dispatchInput: 1, nextDispatchAt: 1 },
+    });
+    logger.warn({ runId, errorName: (error as Error).name }, message);
+    throw new UnrecoverableError(message);
+  }
 
-      if (!workflow) {
-        throw new Error(`Workflow ${workflowId} not found`);
-      }
-
-      // Check if workflow is enabled
-      if (!workflow.enabled) {
-        console.log(`[Worker] Workflow ${workflowId} is disabled, skipping execution`);
-        return {
-          skipped: true,
-          reason: 'Workflow is disabled',
-        };
-      }
-
-      // Update job progress
-      await job.updateProgress(25);
-
-      // Execute the workflow using ExecutionEngine
-      const execution = await ExecutionEngine.executeWorkflow(workflow, userId, {
-        customTriggerData,
-        isLiveWebhook,
-      });
-
-      await job.updateProgress(75);
-
-      // Update the execution document with job metadata
-      await Execution.findByIdAndUpdate(execution._id, {
-        $set: {
-          jobId: job.id as string,
-          isScheduled: isScheduled || false,
-        },
-      });
-
-      await job.updateProgress(100);
-
-      console.log(
-        `[Worker] Job ${job.id} completed successfully. Execution ${execution._id} status: ${execution.status}`
-      );
-
-      return {
-        executionId: execution._id.toString(),
-        status: execution.status,
-        duration: execution.duration,
-      };
-    } catch (error: any) {
-      console.error(`[Worker] Job ${job.id} failed:`, error.message);
-
-      // Check if executeWorkflow already created an Execution record for this run
-      const latestExecution = await Execution.findOne({
-        workflowId,
-        userId,
-        status: 'failed',
-      }).sort({ createdAt: -1 });
-
-      if (latestExecution && !latestExecution.jobId) {
-        await Execution.findByIdAndUpdate(latestExecution._id, {
-          $set: {
-            jobId: job.id as string,
-            isScheduled: isScheduled || false,
-          },
-        });
-      } else if (!latestExecution) {
-        // Fallback: Create a failed execution record if workflow was found but no execution was logged
-        const workflow = await Workflow.findById(workflowId);
-        if (workflow) {
-          await Execution.create({
-            workflowId: workflow._id,
-            userId,
-            triggerData: customTriggerData || {},
-            actionData: {},
-            status: 'failed',
-            error: error.message,
-            startedAt: new Date(),
-            completedAt: new Date(),
-            duration: 0,
-            logs: [
-              {
-                step: 'error',
-                title: 'Job processing failed',
-                status: 'failed',
-                message: error.message,
-                timestamp: new Date(),
-              },
-            ],
-            jobId: job.id as string,
-            isScheduled: isScheduled || false,
-          });
-        }
-      }
-
-      // Check if this is a non-retryable integration error
-      const isNonRetryable =
-        (error instanceof IntegrationError && !error.retryable) ||
-        (error?.name === 'IntegrationError' && error?.retryable === false);
-
-      if (isNonRetryable) {
-        console.log(
-          `[Worker] Job ${job.id} failed with non-retryable IntegrationError (${error.code || error.message}). Failing immediately without retry.`
-        );
-        if (typeof (job as any).discard === 'function') {
-          (job as any).discard();
-        }
-        const unrecoverable = new UnrecoverableError(error.message);
-        unrecoverable.cause = error;
-        (unrecoverable as any).app = error.app;
-        (unrecoverable as any).code = error.code;
-        (unrecoverable as any).statusCode = error.statusCode;
-        (unrecoverable as any).retryable = false;
-        throw unrecoverable;
-      }
-
-      throw error; // Re-throw retryable error to trigger BullMQ exponential backoff
-    }
-  },
-  {
-    connection: redisConnection,
-    concurrency: 5, // Process up to 5 jobs concurrently
-    limiter: {
-      max: 10, // Max 10 jobs
-      duration: 1000, // per second
+  const { actionError, status, completedAt, duration, logs, error, triggerData, actionData } = result;
+  const integrationError = actionError instanceof IntegrationError ? actionError : undefined;
+  const retryable = integrationError?.retryable === true;
+  const retrying = retryable && number < RUN_ATTEMPTS;
+  const retryDelayMs = retrying ? runBackoff(number) : undefined;
+  const finishedAttempt: ExecutionAttempt = {
+    ...attempt, status, completedAt, duration, logs, error,
+    errorCode: integrationError?.code, statusCode: integrationError?.statusCode, retryDelayMs,
+  };
+  const write = await Execution.updateOne(active, {
+    $set: {
+      status: retrying ? 'retrying' : status,
+      triggerData, actionData, logs,
+      'attempts.$': finishedAttempt,
+      ...(error ? { error } : {}),
+      ...(retrying
+        ? { nextDispatchAt: new Date(completedAt.getTime() + RUN_RECHECK_MS + (retryDelayMs ?? 0)) }
+        : { completedAt, duration: completedAt.getTime() - runStartedAt.getTime() }),
     },
+    $unset: {
+      ...(retrying ? {} : { dispatchInput: 1, nextDispatchAt: 1 }),
+      ...(error ? {} : { error: 1 }),
+    },
+  });
+
+  if (!write.modifiedCount) throw new UnrecoverableError('Execution lease was lost');
+  if (!retrying) {
+    await Workflow.updateOne({ _id: workflow._id }, {
+      $inc: { executionCount: 1 },
+      $max: { lastExecutedAt: completedAt },
+    }).catch(() => logger.warn({ runId }, 'Could not update workflow execution counters'));
   }
-);
 
-// Event listeners for monitoring
-executionWorker.on('completed', (job: Job) => {
-  console.log(`[Worker] Job ${job.id} has been completed`);
-});
+  if (retrying) throw new Error(error);
+  if (status === 'failed') throw new UnrecoverableError(error || 'Action failed');
+  return { runId, status };
+}
 
-executionWorker.on('failed', (job: Job | undefined, err: Error) => {
-  console.error(`[Worker] Job ${job?.id} has failed with error:`, err.message);
-});
+async function processJob(job: Job<ExecutionJobData>) {
+  if (job.name === 'poll-triggers') return runTriggerPoll();
+  if (job.data.runId) return executeRun(job.data.runId);
 
-let lastWorkerErrorLog = 0;
-executionWorker.on('error', (err: Error) => {
-  const now = Date.now();
-  if (now - lastWorkerErrorLog > 30_000) {
-    lastWorkerErrorLog = now;
-    logger.warn({ error: err.message }, '[Worker] Worker connection error (retrying)');
+  // BullMQ scheduler ticks and jobs left by the previous deployment enter through the same outbox.
+  const { workflowId, userId, customTriggerData, isLiveWebhook, isScheduled } = job.data;
+  if (!workflowId || !userId || !job.id) throw new UnrecoverableError('Execution job is missing its workflow or owner');
+  if (!await Workflow.exists({ _id: workflowId, userId, enabled: true, sandbox: { $ne: true } })) {
+    return { status: 'skipped' };
   }
-});
+  const run = await acceptExecution({
+    workflowId, userId,
+    source: isScheduled ? 'schedule' : 'legacy',
+    eventKey: job.id,
+    triggerData: customTriggerData,
+    useExactTriggerData: isLiveWebhook,
+  });
+  await dispatchExecutions();
+  return { runId: run._id.toString() };
+}
 
-export default executionWorker;
+export function createExecutionWorker() {
+  const connection = createRedisConnection('worker', true);
+  const worker = new Worker<ExecutionJobData>(EXECUTION_QUEUE_NAME, processJob, {
+    connection,
+    prefix: EXECUTION_QUEUE_PREFIX,
+    concurrency: 5,
+    limiter: { max: 10, duration: 1000 },
+    drainDelay: 30,
+    stalledInterval: 60_000,
+    settings: {
+      backoffStrategy: (attemptsMade, _type, _error, job) => runBackoff(attemptsMade + (job?.data.attemptOffset ?? 0)),
+    },
+  });
+  worker.on('closed', () => connection.disconnect());
+  worker.on('failed', (job, error) => logger.warn({ jobId: job?.id, errorName: error.name }, 'Queue job attempt failed'));
+  let lastErrorAt = 0;
+  worker.on('error', (error) => {
+    if (Date.now() - lastErrorAt < 30_000) return;
+    lastErrorAt = Date.now();
+    logger.warn({ errorName: error.name }, 'Execution worker connection error');
+  });
+  return worker;
+}

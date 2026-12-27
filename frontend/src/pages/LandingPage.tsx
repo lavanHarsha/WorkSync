@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { AppIcon } from '../components/AppIcon';
+import { prewarmDemo } from '../services/demoWarmup';
 import {
   Zap,
   ArrowRight,
@@ -18,8 +19,7 @@ import {
 } from 'lucide-react';
 
 export const LandingPage: React.FC = () => {
-  const { user, demoLogin } = useAuth();
-  const navigate = useNavigate();
+  const { user } = useAuth();
   const [demoRunning, setDemoRunning] = useState(false);
   const [demoStep, setDemoStep] = useState<number>(0);
 
@@ -34,10 +34,9 @@ export const LandingPage: React.FC = () => {
     }, 2800);
   };
 
-  const handleInstantDemoLogin = async () => {
-    await demoLogin();
-    navigate('/dashboard');
-  };
+  useEffect(() => {
+    if (!user) void prewarmDemo();
+  }, [user]);
 
   const exampleTemplates = [
     {
@@ -108,13 +107,13 @@ export const LandingPage: React.FC = () => {
               </Link>
             ) : (
               <>
-                <button
-                  onClick={handleInstantDemoLogin}
+                <Link
+                  to="/demo"
                   className="hidden sm:inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 transition-all border border-indigo-200"
                 >
                   <Sparkles size={14} />
-                  Demo Mode
-                </button>
+                  One-Click Demo Login
+                </Link>
                 <Link
                   to="/login"
                   className="px-4 py-2 text-sm font-semibold text-slate-700 hover:text-brand-600 transition-colors"
@@ -169,13 +168,13 @@ export const LandingPage: React.FC = () => {
               <ArrowRight size={18} />
             </Link>
 
-            <button
-              onClick={handleInstantDemoLogin}
+            <Link
+              to={user ? '/dashboard' : '/demo'}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-8 py-4 rounded-xl bg-white border border-slate-200 text-slate-800 font-bold text-base shadow-sm hover:bg-slate-50 hover:border-slate-300 transition-all"
             >
               <Sparkles size={18} className="text-brand-600" />
-              Explore Live Demo
-            </button>
+              {user ? 'Open Dashboard' : 'One-Click Demo Login'}
+            </Link>
           </div>
 
           {/* Interactive Flow Visualizer in Hero */}
@@ -259,7 +258,7 @@ export const LandingPage: React.FC = () => {
               >
                 <div className="flex items-center justify-between mb-3">
                   <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">3. Action</span>
-                  {demoStep >= 3 && <span className="text-xs font-semibold text-emerald-600">Delivered ✓</span>}
+                  {demoStep >= 3 && <span className="text-xs font-semibold text-emerald-600">Simulated</span>}
                 </div>
                 <div className="flex items-center gap-3 mb-2">
                   <AppIcon app="slack" size="md" />
@@ -279,10 +278,10 @@ export const LandingPage: React.FC = () => {
               <div className="flex items-center gap-2">
                 <span className={`w-2 h-2 rounded-full ${demoRunning ? 'bg-amber-400 animate-ping' : 'bg-emerald-400'}`} />
                 <span>
-                  {demoStep === 0 && 'Engine idle. Click "Simulate Run" above to see live event processing.'}
+                  {demoStep === 0 && 'Click "Simulate Run" to walk through a sample workflow.'}
                   {demoStep === 1 && 'Trigger captured: New email from "Alex Morgan <alex@company.com>"'}
                   {demoStep === 2 && 'Evaluating conditional filters: Subject matched "Report", payload formatted'}
-                  {demoStep === 3 && 'Action complete: Message dispatched to Slack #general in 184ms! (200 OK)'}
+                  {demoStep === 3 && 'Simulation complete. The workflow would post to Slack #general.'}
                 </span>
               </div>
               <span className="text-slate-500 hidden sm:inline">Execution Engine: Active</span>

@@ -27,15 +27,16 @@ export const requestLogger = (req: Request, res: Response, next: NextFunction): 
   res.on('finish', () => {
     const duration = Date.now() - startTime;
     const level = res.statusCode >= 500 ? 'error' : res.statusCode >= 400 ? 'warn' : 'info';
+    const path = req.originalUrl.split('?')[0];
 
     childLogger[level]({
       method: req.method,
-      url: req.originalUrl || req.url,
+      path,
       statusCode: res.statusCode,
       durationMs: duration,
       userAgent: req.headers['user-agent'],
       ip: req.ip,
-    }, `${req.method} ${req.originalUrl || req.url} ${res.statusCode} - ${duration}ms`);
+    }, `${req.method} ${path} ${res.statusCode} - ${duration}ms`);
   });
 
   next();

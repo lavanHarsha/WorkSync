@@ -171,10 +171,10 @@ export const DashboardLayout: React.FC = () => {
 
           <div className="flex items-center gap-4">
             {/* Quick Webhook Endpoint pill */}
-            <div className="hidden lg:flex items-center gap-2 px-3 py-1 rounded-full bg-slate-100 text-xs text-slate-600 border border-slate-200">
+            {!user?.demoExpiresAt && <div className="hidden lg:flex items-center gap-2 px-3 py-1 rounded-full bg-slate-100 text-xs text-slate-600 border border-slate-200">
               <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
               <span>Engine Status: <strong>Online</strong></span>
-            </div>
+            </div>}
 
             <NavLink
               to="/settings"
@@ -188,6 +188,12 @@ export const DashboardLayout: React.FC = () => {
 
         {/* Content Outlet */}
         <main className="flex-1 p-4 md:p-8 max-w-7xl w-full mx-auto">
+          {user?.demoExpiresAt && (
+            <p className="mb-5 rounded-lg border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
+              <strong>Sandbox workspace.</strong> Actions are simulated. This workspace expires at{' '}
+              <time dateTime={user.demoExpiresAt}>{new Date(user.demoExpiresAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>.
+            </p>
+          )}
           <Outlet />
         </main>
       </div>

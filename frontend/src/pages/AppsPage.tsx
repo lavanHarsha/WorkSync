@@ -3,6 +3,7 @@ import { api } from '../services/api';
 import { IAppDefinition } from '../types';
 import { AppIcon } from '../components/AppIcon';
 import { Modal } from '../components/Modal';
+import { useAuth } from '../context/AuthContext';
 import {
   Grid,
   Search,
@@ -19,6 +20,8 @@ import {
 } from 'lucide-react';
 
 export const AppsPage: React.FC = () => {
+  const { user } = useAuth();
+  const sandbox = Boolean(user?.demoExpiresAt);
   const [apps, setApps] = useState<IAppDefinition[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -169,7 +172,7 @@ export const AppsPage: React.FC = () => {
           App Marketplace & Integrations
         </h1>
         <p className="text-sm text-slate-500 mt-0.5">
-          Connect your favorite apps and cloud services to automate workflows with WorkSync
+          {sandbox ? 'Browse connectors. Live connections require a regular account.' : 'Connect your favorite apps and cloud services to automate workflows with WorkSync'}
         </p>
       </div>
 
@@ -275,7 +278,7 @@ export const AppsPage: React.FC = () => {
                   {app.triggers?.length || 0} Triggers · {app.actions?.length || 0} Actions
                 </span>
 
-                <button
+                {!sandbox && <button
                   type="button"
                   onClick={() => handleOpenConnect(app)}
                   className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all ${
@@ -285,7 +288,7 @@ export const AppsPage: React.FC = () => {
                   }`}
                 >
                   {app.connected ? 'Manage' : 'Connect'}
-                </button>
+                </button>}
               </div>
             </div>
           ))}

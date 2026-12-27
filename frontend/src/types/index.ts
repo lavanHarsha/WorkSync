@@ -26,7 +26,7 @@ export type ActionApp =
   | 'twilio'
   | 'stripe';
 
-export type ExecutionStatus = 'success' | 'running' | 'failed';
+export type ExecutionStatus = 'pending' | 'queued' | 'running' | 'retrying' | 'succeeded' | 'failed' | 'skipped' | 'success';
 
 export interface IUser {
   id: string;
@@ -39,6 +39,7 @@ export interface IUser {
     autoRetryFailed: boolean;
   };
   webhookKey: string;
+  demoExpiresAt?: string;
   createdAt: string;
 }
 
@@ -71,6 +72,7 @@ export interface IWorkflow {
   action: IActionConfig;
   conditions?: IConditionConfig[];
   webhookSecret?: string;
+  sandbox?: boolean;
   enabled: boolean;
   lastExecutedAt?: string;
   executionCount: number;
@@ -84,6 +86,8 @@ export interface IExecutionStepLog {
   status: 'success' | 'failed' | 'skipped';
   message: string;
   timestamp: string;
+  durationMs?: number;
+  diff?: { changes: Array<{ path: string; before?: unknown; after?: unknown }>; truncated: boolean };
   data?: any;
 }
 
@@ -100,6 +104,18 @@ export interface IExecution {
   completedAt?: string;
   duration?: number;
   logs: IExecutionStepLog[];
+  mode?: 'live' | 'simulation' | 'demo-fixture';
+  attempts?: Array<{
+    number: number;
+    status: 'running' | 'succeeded' | 'skipped' | 'failed';
+    startedAt: string;
+    completedAt?: string;
+    duration?: number;
+    retryDelayMs?: number;
+    statusCode?: number;
+    error?: string;
+    logs?: IExecutionStepLog[];
+  }>;
   createdAt: string;
 }
 

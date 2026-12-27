@@ -4,11 +4,13 @@
   "description": "WorkSync Automation Platform Backend API",
   "license": "MIT",
   "main": "dist/server.js",
+  "scarfSettings": { "enabled": false },
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
     "test": "vitest run",
+    "test:integration": "vitest run --config vitest.integration.config.mts",
     "test:watch": "vitest"
   },
   "dependencies": {
@@ -36,6 +38,7 @@
     "mongoose": "^8.7.0",
     "pino": "^10.4.0",
     "pino-http": "^11.0.0",
+    "swagger-ui-dist": "^5.36.0",
     "typescript": "^5.6.2",
     "uuid": "^10.0.0",
     "zod": "^4.6.7"

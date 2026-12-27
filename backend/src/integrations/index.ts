@@ -65,6 +65,6 @@ export const executeIntegrationAction = async (
   } catch (err: any) {
     if (err instanceof IntegrationError) throw err;
     // Unexpected programming error: surface without leaking params, and don't retry
-    throw new IntegrationError(app, 'REQUEST_REJECTED', `${app} action failed unexpectedly: ${err?.message || 'unknown'}`);
+    throw new IntegrationError(app, 'REQUEST_REJECTED', `${app} action failed unexpectedly`);
   }
 };

@@ -13,11 +13,20 @@ import workflowRoutes from './routes/workflowRoutes';
 import executionRoutes from './routes/executionRoutes';
 import analyticsRoutes from './routes/analyticsRoutes';
 import appsRoutes from './routes/appsRoutes';
+import docsRoutes from './routes/docsRoutes';
 import { errorHandler } from './middleware/errorHandler';
 import { assertEncryptionKey } from './utils/crypto';
 import { assertProductionConfig } from './utils/secrets';
 import { requestLogger } from './middleware/requestLogger';
 import logger from './utils/logger';
+import { Execution } from './models/Execution';
+import { User } from './models/User';
+import { Workflow } from './models/Workflow';
+import { Integration } from './models/Integration';
+import { closeExecutionQueue, getRedis, registerTriggerPoller, removeScheduledJob, scheduleRepeatableJob } from './queues/executionQueue';
+import { createExecutionWorker } from './workers/executionWorker';
+import { dispatchExecutions } from './services/executionDispatch';
+import { quarantineLegacyDemo } from './services/demoService';
 
 assertProductionConfig();
 assertEncryptionKey();
@@ -64,7 +73,7 @@ const corsOptions: cors.CorsOptions = {
   },
   credentials: true,
   methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-WorkSync-Signature', 'X-Request-Id', 'Accept', 'Origin', 'X-Requested-With'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-WorkSync-Signature', 'X-WorkSync-Secret', 'Idempotency-Key', 'X-Request-Id', 'Accept', 'Origin', 'X-Requested-With'],
   exposedHeaders: ['X-Request-Id'],
 };
 
@@ -74,9 +83,10 @@ app.use(cookieParser());
 app.use(
   express.json({
     limit: '1mb',
+    inflate: false,
     // Keep the exact bytes so webhook HMAC signatures can be verified
     verify: (req, _res, buf) => {
-      (req as any).rawBody = buf;
+      (req as Request).rawBody = buf;
     },
   })
 );
@@ -84,10 +94,10 @@ app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // Liveness/readiness probe. Never exposes connection strings.
 app.get('/api/health', async (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
   const database = mongoose.connection.readyState === 1;
   let redis = false;
   try {
-    const { getRedis } = await import('./queues/executionQueue');
     const client = getRedis();
     redis = client.status === 'ready';
   } catch {
@@ -109,6 +119,7 @@ app.use('/api/workflows', workflowRoutes);
 app.use('/api/history', executionRoutes);
 app.use('/api/analytics', analyticsRoutes);
 app.use('/api/apps', appsRoutes);
+app.use('/api/docs', docsRoutes);
 
 // Unknown API routes return JSON instead of an HTML page
 app.use('/api', (_req: Request, res: Response) => {
@@ -119,13 +130,17 @@ app.use('/api', (_req: Request, res: Response) => {
 app.use(errorHandler);
 
 let server: Server | undefined;
+let worker: ReturnType<typeof createExecutionWorker> | undefined;
+let maintenanceTimer: NodeJS.Timeout | undefined;
+let maintenance: Promise<void> | undefined;
+let stopping = false;
 
 /** Re-creates cron schedules in Redis for every enabled schedule workflow (survives a Redis wipe). */
 const resyncSchedules = async (): Promise<void> => {
-  const { Workflow } = await import('./models/Workflow');
-  const { scheduleRepeatableJob } = await import('./queues/executionQueue');
   const { scheduleFrequencyToCron } = await import('./services/schedulerHelper');
-  const workflows = await Workflow.find({ enabled: true, 'trigger.app': 'schedule' });
+  const workflows = await Workflow.find({ enabled: true, sandbox: { $ne: true }, 'trigger.app': 'schedule' });
+  const retired = await Workflow.find({ sandbox: true, expiresAt: null, 'trigger.app': 'schedule' }).select('_id');
+  for (const workflow of retired) await removeScheduledJob(workflow._id.toString());
   for (const wf of workflows) {
     const frequency = wf.trigger.parameters?.frequency || 'every_hour';
     await scheduleRepeatableJob(wf._id.toString(), wf.userId.toString(), scheduleFrequencyToCron(frequency));
@@ -133,39 +148,51 @@ const resyncSchedules = async (): Promise<void> => {
   logger.info({ count: workflows.length }, 'Schedule triggers synced');
 };
 
+function startQueueMaintenance() {
+  const redis = getRedis();
+  let scheduleRevision = 0;
+  let syncedRevision = -1;
+  const scheduleMaintenance = () => {
+    if (stopping || maintenance) return;
+    maintenance = (async () => {
+      if (redis.status !== 'ready') return;
+      const revision = scheduleRevision;
+      if (syncedRevision !== revision) {
+        try {
+          await registerTriggerPoller();
+          await resyncSchedules();
+          syncedRevision = revision;
+        } catch {
+          logger.warn('Queue scheduler registration will be retried');
+        }
+      }
+      await dispatchExecutions();
+    })().catch(() => logger.warn('Queue maintenance will be retried')).finally(() => { maintenance = undefined; });
+  };
+  redis.on('ready', () => {
+    scheduleRevision++;
+    scheduleMaintenance();
+  });
+  scheduleMaintenance();
+  maintenanceTimer = setInterval(scheduleMaintenance, 30_000);
+}
+
 // Connect to MongoDB, start the job worker and the HTTP server
 const startServer = async () => {
   try {
     logger.info('Connecting to MongoDB...');
     await mongoose.connect(MONGODB_URI);
+    // Serve ingestion only after Mongo can enforce uniqueness on concurrent receipt upserts.
+    await Promise.all([Execution.createIndexes(), User.createIndexes(), Workflow.createIndexes(), Integration.createIndexes()]);
+    await quarantineLegacyDemo();
     logger.info('MongoDB successfully connected.');
 
     server = app.listen(PORT, () => {
       logger.info({ port: PORT, env: process.env.NODE_ENV || 'development' }, `WorkSync API server running on http://localhost:${PORT}`);
     });
 
-    // Workers/queues connect to Redis on import; load them asynchronously so Redis delays do not block HTTP server
-    (async () => {
-      try {
-        await import('./workers/executionWorker');
-        const { registerTriggerPoller } = await import('./queues/executionQueue');
-        await registerTriggerPoller();
-        await resyncSchedules();
-        logger.info('Execution worker started; trigger poller registered.');
-      } catch (queueErr: any) {
-        logger.warn({ error: queueErr?.message }, 'Queue worker / scheduler delayed (Redis may be offline or initializing)');
-      }
-
-      // Robust in-process poller loop: sweeps active external triggers (Forms, Sheets, Gmail, etc.) every 15s
-      setInterval(async () => {
-        try {
-          const { runTriggerPoll } = await import('./services/triggerPoller');
-          await runTriggerPoll();
-        } catch (pollErr: any) {
-          // Keep loop alive
-        }
-      }, 15_000);
-    })();
+    worker = createExecutionWorker();
+    startQueueMaintenance();
   } catch (error: any) {
     logger.error({ error: error?.message }, 'Failed to start server');
     process.exit(1);
@@ -173,15 +200,17 @@ const startServer = async () => {
 };
 
 const shutdown = async (signal: string) => {
+  if (stopping) return;
+  stopping = true;
+  clearInterval(maintenanceTimer);
   logger.info({ signal }, 'Shutting down gracefully...');
   const force = setTimeout(() => process.exit(1), 15_000);
   force.unref();
   try {
     if (server) await new Promise<void>((resolve) => server!.close(() => resolve()));
-    const { executionWorker } = await import('./workers/executionWorker');
-    await executionWorker.close();
-    const { executionQueue } = await import('./queues/executionQueue');
-    await executionQueue.close();
+    await maintenance;
+    await worker?.close();
+    await closeExecutionQueue();
     await mongoose.disconnect();
     process.exit(0);
   } catch (err: any) {
@@ -189,11 +218,10 @@ const shutdown = async (signal: string) => {
     process.exit(1);
   }
 };
-process.on('SIGTERM', () => void shutdown('SIGTERM'));
-process.on('SIGINT', () => void shutdown('SIGINT'));
-process.on('unhandledRejection', (reason) => logger.error({ reason: String(reason) }, 'Unhandled promise rejection'));
-
 if (process.env.NODE_ENV !== 'test') {
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('unhandledRejection', (reason) => logger.error({ reason: String(reason) }, 'Unhandled promise rejection'));
   startServer();
 }
 

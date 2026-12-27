@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { Zap, Mail, Lock, ArrowRight, Loader2, AlertCircle, Sparkles, Eye, EyeOff } from 'lucide-react';
 
 export const LoginPage: React.FC = () => {
-  const { login, demoLogin } = useAuth();
+  const { login } = useAuth();
   const navigate = useNavigate();
 
   const [email, setEmail] = useState('');
@@ -12,7 +12,6 @@ export const LoginPage: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
-  const [isDemoLoading, setIsDemoLoading] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -31,19 +30,6 @@ export const LoginPage: React.FC = () => {
       setError(err.message || 'Failed to log in. Please check your credentials.');
     } finally {
       setIsLoading(false);
-    }
-  };
-
-  const handleDemoLogin = async () => {
-    setIsDemoLoading(true);
-    setError(null);
-    try {
-      await demoLogin();
-      navigate('/dashboard');
-    } catch (err: any) {
-      setError(err.message || 'Failed to start demo session.');
-    } finally {
-      setIsDemoLoading(false);
     }
   };
 
@@ -78,19 +64,13 @@ export const LoginPage: React.FC = () => {
             <p className="text-xs text-indigo-700/80 mb-3">
               Log in with pre-seeded demo workflows, triggers, and execution history.
             </p>
-            <button
-              type="button"
-              onClick={handleDemoLogin}
-              disabled={isDemoLoading || isLoading}
+            <Link
+              to="/demo"
               className="w-full flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold shadow-sm transition-all active:scale-98"
             >
-              {isDemoLoading ? (
-                <Loader2 size={14} className="animate-spin" />
-              ) : (
-                <Sparkles size={14} />
-              )}
-              {isDemoLoading ? 'Loading Demo Session...' : 'Instant Demo Login'}
-            </button>
+              <Sparkles size={14} />
+              One-Click Demo Login
+            </Link>
           </div>
 
           <div className="relative mb-6">
@@ -157,7 +137,7 @@ export const LoginPage: React.FC = () => {
 
             <button
               type="submit"
-              disabled={isLoading || isDemoLoading}
+              disabled={isLoading}
               className="w-full mt-2 flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-700 hover:to-indigo-700 text-white text-sm font-bold shadow-md shadow-brand-500/20 transition-all active:scale-98 disabled:opacity-70"
             >
               {isLoading ? (

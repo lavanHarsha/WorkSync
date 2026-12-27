@@ -10,6 +10,7 @@ export interface WebhookParams {
   method?: string;
   headers?: Record<string, any> | string;
   body?: any;
+  idempotencyKey?: string;
 }
 
 const parseMaybeJson = (app: string, value: any, label: string): any => {
@@ -40,6 +41,9 @@ export const sendWebhookRequest = async (params: WebhookParams) => {
   const headers: Record<string, string> = {};
   for (const [k, v] of Object.entries(rawHeaders)) {
     if (!FORBIDDEN_HEADERS.test(k)) headers[k] = String(v);
+  }
+  if (params.idempotencyKey && !Object.keys(headers).some(name => name.toLowerCase() === 'idempotency-key')) {
+    headers['Idempotency-Key'] = params.idempotencyKey;
   }
 
   const body = method === 'GET' ? undefined : parseMaybeJson('webhook', params.body, 'body');

@@ -12,3 +12,13 @@ export const connectAppSchema = {
 export const disconnectAppSchema = {
   params: appIdParams,
 };
+
+export const oauthStartSchema = {
+  params: appIdParams,
+  query: z.object({ mode: z.string().optional(), return_to: z.string().optional() }),
+};
+
+export const oauthCallbackSchema = {
+  params: appIdParams,
+  query: z.object({ code: z.string().optional(), state: z.string().optional(), error: z.string().optional() }),
+};

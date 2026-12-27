@@ -1,5 +1,45 @@
 import mongoose, { Document, Schema } from 'mongoose';
-import { ExecutionStatus, IExecutionStepLog } from '../types';
+import { ExecutionStatus, IExecutionStepLog, RUN_STATES } from '../types';
+import { redactText, tracePayload } from '../utils/traceRedaction';
+
+export type ExecutionSource = 'poll' | 'webhook' | 'schedule' | 'legacy';
+
+export interface ExecutionAttempt {
+  number: number;
+  startedAt: Date;
+  completedAt?: Date;
+  duration?: number;
+  status: 'running' | 'succeeded' | 'failed' | 'skipped';
+  error?: string;
+  errorCode?: string;
+  statusCode?: number;
+  retryDelayMs?: number;
+  logs?: IExecutionStepLog[];
+}
+
+const stepSchema = new Schema<IExecutionStepLog>({
+  step: { type: String, enum: ['trigger', 'condition', 'action'] },
+  title: String,
+  status: { type: String, enum: ['success', 'failed', 'skipped'] },
+  message: String,
+  timestamp: { type: Date, default: Date.now },
+  durationMs: Number,
+  diff: Schema.Types.Mixed,
+  data: Schema.Types.Mixed,
+}, { _id: false });
+
+const attemptSchema = new Schema<ExecutionAttempt>({
+  number: Number,
+  startedAt: Date,
+  completedAt: Date,
+  duration: Number,
+  status: { type: String, enum: ['running', 'succeeded', 'failed', 'skipped'] },
+  error: String,
+  errorCode: String,
+  statusCode: Number,
+  retryDelayMs: Number,
+  logs: { type: [stepSchema], default: undefined },
+}, { _id: false });
 
 export interface IExecution extends Document {
   workflowId: mongoose.Types.ObjectId;
@@ -14,6 +54,16 @@ export interface IExecution extends Document {
   logs: IExecutionStepLog[];
   jobId?: string; // BullMQ job ID for tracking
   isScheduled?: boolean; // Whether this was triggered by a schedule
+  source?: ExecutionSource;
+  eventKey?: string;
+  payloadHash?: string;
+  dispatchInput?: string;
+  nextDispatchAt?: Date;
+  clearedAt?: Date;
+  attemptCount?: number;
+  attempts?: ExecutionAttempt[];
+  mode?: 'live' | 'simulation' | 'demo-fixture';
+  expiresAt?: Date;
   createdAt: Date;
 }
 
@@ -41,7 +91,7 @@ const executionSchema = new Schema<IExecution>(
     },
     status: {
       type: String,
-      enum: ['success', 'running', 'failed', 'queued'],
+      enum: [...RUN_STATES, 'success'],
       default: 'queued',
       index: true,
     },
@@ -56,6 +106,16 @@ const executionSchema = new Schema<IExecution>(
       type: Boolean,
       default: false,
     },
+    source: String,
+    eventKey: { type: String, select: false },
+    payloadHash: { type: String, select: false },
+    dispatchInput: { type: String, select: false },
+    nextDispatchAt: { type: Date, select: false },
+    clearedAt: Date,
+    attemptCount: Number,
+    attempts: { type: [attemptSchema], default: undefined },
+    mode: { type: String, enum: ['live', 'simulation', 'demo-fixture'] },
+    expiresAt: Date,
     startedAt: {
       type: Date,
       default: Date.now,
@@ -66,16 +126,7 @@ const executionSchema = new Schema<IExecution>(
     duration: {
       type: Number, // ms
     },
-    logs: [
-      {
-        step: { type: String, enum: ['trigger', 'condition', 'action'] },
-        title: { type: String },
-        status: { type: String, enum: ['success', 'failed', 'skipped'] },
-        message: { type: String },
-        timestamp: { type: Date, default: Date.now },
-        data: { type: Schema.Types.Mixed },
-      },
-    ],
+    logs: [stepSchema],
   },
   {
     timestamps: true,
@@ -84,10 +135,41 @@ const executionSchema = new Schema<IExecution>(
 
 executionSchema.index({ userId: 1, createdAt: -1 });
 executionSchema.index({ workflowId: 1, createdAt: -1 });
+executionSchema.index({ userId: 1, workflowId: 1, source: 1, eventKey: 1 }, {
+  unique: true,
+  partialFilterExpression: { eventKey: { $type: 'string' } },
+});
+executionSchema.index({ status: 1, nextDispatchAt: 1 });
+executionSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 executionSchema.virtual('id').get(function () {
   return this._id.toHexString();
 });
-executionSchema.set('toJSON', { virtuals: true });
+function cleanLogs(logs?: IExecutionStepLog[]) {
+  return logs?.map(log => ({
+    ...log,
+    title: redactText(log.title ?? ''),
+    message: redactText(log.message ?? ''),
+    ...(log.data === undefined ? {} : { data: tracePayload(log.data) }),
+  }));
+}
+
+executionSchema.set('toJSON', {
+  virtuals: true,
+  transform: (_doc, record) => {
+    record.triggerData = tracePayload(record.triggerData);
+    record.actionData = tracePayload(record.actionData);
+    record.logs = cleanLogs(record.logs) ?? [];
+    if (record.error) record.error = redactText(record.error);
+    if (record.attempts) record.attempts = record.attempts.map(attempt => ({
+      ...attempt, logs: cleanLogs(attempt.logs), error: attempt.error ? redactText(attempt.error) : undefined,
+    }));
+    delete record.dispatchInput;
+    delete record.payloadHash;
+    delete record.eventKey;
+    delete record.nextDispatchAt;
+    return record;
+  },
+});
 
 export const Execution = mongoose.model<IExecution>('Execution', executionSchema);

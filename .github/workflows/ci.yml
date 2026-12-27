@@ -10,10 +10,36 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   backend-checks:
-    name: Backend Build & Tests
+    name: Backend build, unit and integration tests
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NODE_ENV: test
+      ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      JWT_SECRET: worksync-ci-only-access-signing-key
+      JWT_REFRESH_SECRET: worksync-ci-only-refresh-signing-key
+    services:
+      mongo:
+        image: mongo:7.0
+        ports: [27017/tcp]
+        options: >-
+          --health-cmd "mongosh --quiet --eval 'quit(db.adminCommand({ ping: 1 }).ok === 1 ? 0 : 1)'"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports: [6379/tcp]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     defaults:
       run:
         working-directory: ./backend
@@ -25,7 +51,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: backend/.node-version
           cache: npm
           cache-dependency-path: ./backend/package-lock.json
 
@@ -37,15 +63,17 @@ jobs:
 
       - name: Run Vitest Unit Tests
         run: npm test
+
+      - name: Run Vitest integration tests
+        run: npm run test:integration
         env:
-          NODE_ENV: test
-          ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-          JWT_SECRET: test-ci-pipeline-jwt-secret-key-32-chars
-          JWT_REFRESH_SECRET: test-ci-pipeline-refresh-secret-key-32-chars
+          TEST_MONGODB_URI: mongodb://127.0.0.1:${{ job.services.mongo.ports[27017] }}
+          TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}
 
   frontend-checks:
     name: Frontend Build (TSC + Vite)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: ./frontend
@@ -57,9 +85,13 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version-file: backend/.node-version
           cache: npm
           cache-dependency-path: ./frontend/package-lock.json
+
+      - name: Check README links
+        working-directory: .
+        run: node scripts/check-readme-links.mjs
 
       - name: Install Dependencies
         run: npm ci

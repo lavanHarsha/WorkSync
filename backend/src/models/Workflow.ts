@@ -13,6 +13,9 @@ export interface IWorkflow extends Document {
   webhookSecret?: string;
   /** Polling cursor + last poll status for triggers that watch an external app. */
   triggerState?: Record<string, any>;
+  cursorRevision: number;
+  sandbox?: boolean;
+  expiresAt?: Date;
   enabled: boolean;
   lastExecutedAt?: Date;
   executionCount: number;
@@ -84,6 +87,9 @@ const workflowSchema = new Schema<IWorkflow>(
       type: Schema.Types.Mixed,
       default: {},
     },
+    cursorRevision: { type: Number, default: 0 },
+    sandbox: Boolean,
+    expiresAt: Date,
     enabled: {
       type: Boolean,
       default: true,
@@ -102,11 +108,20 @@ const workflowSchema = new Schema<IWorkflow>(
 );
 
 workflowSchema.index({ enabled: 1, 'trigger.app': 1 });
+workflowSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
+
+// Increment against the current database value even if a poll wrote after this document was read.
+workflowSchema.pre('save', function (next) {
+  if (!this.isNew && (this.isModified('trigger') || this.isModified('enabled'))) {
+    this.$inc('cursorRevision', 1);
+  }
+  next();
+});
 
 // Generate an HMAC secret for any workflow with a webhook trigger
 workflowSchema.pre('save', function (next) {
   if (
-    this.trigger?.app === 'webhook' &&
+    !this.sandbox && this.trigger?.app === 'webhook' &&
     !this.webhookSecret &&
     (this.isNew || this.isSelected('webhookSecret'))
   ) {

@@ -7,6 +7,7 @@ export interface IIntegration extends Document {
   name: string;
   connected: boolean;
   connectedAt?: Date;
+  expiresAt?: Date;
   /** Encrypted at rest as { __enc: string }. Use getAuthData() to read the plaintext. */
   authData?: Record<string, any>;
   createdAt: Date;
@@ -40,6 +41,7 @@ const integrationSchema = new Schema<IIntegration>(
     connectedAt: {
       type: Date,
     },
+    expiresAt: Date,
     authData: {
       type: Schema.Types.Mixed,
       default: {},
@@ -52,6 +54,7 @@ const integrationSchema = new Schema<IIntegration>(
 
 // Unique per user + appId
 integrationSchema.index({ userId: 1, appId: 1 }, { unique: true });
+integrationSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 // Encrypt authData before it is persisted (skips already-encrypted values)
 integrationSchema.pre('save', function (next) {

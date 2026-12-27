@@ -1,89 +1,74 @@
-import { Workflow } from '../models/Workflow';
 import { POLLED_APPS, pollTrigger } from '../integrations/triggers';
-import { enqueueWorkflowExecution } from '../queues/executionQueue';
+import { IWorkflow, Workflow } from '../models/Workflow';
+import { acceptExecution, dispatchExecutions } from './executionDispatch';
 import logger from '../utils/logger';
 
-/**
- * One polling sweep: for every enabled workflow that watches an external app, fetch items newer
- * than its cursor and enqueue one execution per item. The cursor only advances after the items were
- * enqueued (and enqueueing is idempotent per item), so a crash can delay but never lose events.
- */
-export const runTriggerPoll = async (): Promise<{ polled: number; enqueued: number; failed: number }> => {
-  const workflows = await Workflow.find({ enabled: true, 'trigger.app': { $in: [...POLLED_APPS] } });
-  let enqueued = 0;
-  let failed = 0;
+function cursorFilter(workflow: IWorkflow) {
+  const revision = workflow.cursorRevision ?? 0;
+  return {
+    _id: workflow._id,
+    enabled: true,
+    ...(revision === 0
+      ? { $or: [{ cursorRevision: 0 }, { cursorRevision: { $exists: false } }] }
+      : { cursorRevision: revision }),
+  };
+}
 
-  for (const wf of workflows) {
-    const id = wf._id.toString();
-    try {
-      const { events, state } = await pollTrigger(wf);
-      for (const ev of events) {
-        await enqueueWorkflowExecution(
-          { workflowId: id, userId: wf.userId.toString(), customTriggerData: ev.data },
-          { jobId: `evt-${id}-${ev.key}`.replace(/[^A-Za-z0-9_-]/g, '_') }
-        );
-        enqueued++;
-      }
-      await Workflow.updateOne(
-        { _id: wf._id },
-        { $set: { triggerState: { ...state, lastPolledAt: new Date().toISOString(), lastError: null } } }
-      );
-    } catch (err: any) {
-      failed++;
-      // IntegrationError messages are credential-free by design
-      logger.warn({ workflowId: id, app: wf.trigger.app, error: err?.message }, 'Trigger poll failed');
-      await Workflow.updateOne(
-        { _id: wf._id },
-        {
-          $set: {
-            triggerState: {
-              ...(wf.triggerState || {}),
-              lastPolledAt: new Date().toISOString(),
-              lastError: err?.message || 'Polling failed',
-            },
-          },
-        }
-      );
-    }
-  }
-  return { polled: workflows.length, enqueued, failed };
-};
-
-export const pollWorkflowNow = async (
-  workflowId: string,
-  userId: string
-): Promise<{ eventsFound: number; executions: any[]; lastError?: string | null }> => {
-  const wf = await Workflow.findOne({ _id: workflowId, userId });
-  if (!wf) throw new Error('Workflow not found');
-
+async function pollWorkflow(workflow: IWorkflow) {
+  const filter = cursorFilter(workflow);
   try {
-    const { events, state } = await pollTrigger(wf);
+    const { events, state } = await pollTrigger(workflow);
+    if (!await Workflow.exists(filter)) return { eventsFound: 0, executions: [], lastError: null };
+
     const executions = [];
-    for (const ev of events) {
-      const res = await enqueueWorkflowExecution(
-        { workflowId: wf._id.toString(), userId, customTriggerData: ev.data },
-        { jobId: `evt-${wf._id}-${ev.key}`.replace(/[^A-Za-z0-9_-]/g, '_') }
-      );
-      executions.push(res);
+    for (const event of events) {
+      const run = await acceptExecution({
+        workflowId: workflow._id.toString(),
+        userId: workflow.userId.toString(),
+        source: 'poll',
+        eventKey: JSON.stringify([workflow.trigger.app, event.key]),
+        triggerData: event.data,
+        useExactTriggerData: true,
+      });
+      executions.push({ jobId: run.jobId, executionId: run._id.toString() });
     }
-    await Workflow.updateOne(
-      { _id: wf._id },
-      { $set: { triggerState: { ...state, lastPolledAt: new Date().toISOString(), lastError: null } } }
-    );
+
+    await Workflow.updateOne(filter, {
+      $set: { triggerState: { ...state, lastPolledAt: new Date().toISOString(), lastError: null } },
+      $inc: { cursorRevision: 1 },
+    });
     return { eventsFound: events.length, executions, lastError: null };
-  } catch (err: any) {
-    await Workflow.updateOne(
-      { _id: wf._id },
-      {
-        $set: {
-          triggerState: {
-            ...(wf.triggerState || {}),
-            lastPolledAt: new Date().toISOString(),
-            lastError: err?.message || 'Polling failed',
-          },
-        },
-      }
-    );
-    throw err;
+  } catch (error) {
+    await Workflow.updateOne(filter, {
+      $set: {
+        'triggerState.lastPolledAt': new Date().toISOString(),
+        'triggerState.lastError': 'Polling failed. Check the connection and trigger configuration.',
+      },
+    });
+    throw error;
   }
-};
+}
+
+export async function runTriggerPoll() {
+  const workflows = await Workflow.find({ enabled: true, sandbox: { $ne: true }, 'trigger.app': { $in: [...POLLED_APPS] } });
+  let accepted = 0;
+  let failed = 0;
+  for (const workflow of workflows) {
+    try {
+      accepted += (await pollWorkflow(workflow)).executions.length;
+    } catch (error) {
+      failed++;
+      logger.warn({ workflowId: workflow.id, app: workflow.trigger.app, errorName: (error as Error).name }, 'Trigger poll failed');
+    }
+  }
+  if (accepted > 0) await dispatchExecutions();
+  return { polled: workflows.length, accepted, failed };
+}
+
+export async function pollWorkflowNow(workflowId: string, userId: string) {
+  const workflow = await Workflow.findOne({ _id: workflowId, userId, enabled: true, sandbox: { $ne: true } });
+  if (!workflow) throw new Error('Active workflow not found');
+  const result = await pollWorkflow(workflow);
+  if (result.executions.length > 0) await dispatchExecutions();
+  return result;
+}

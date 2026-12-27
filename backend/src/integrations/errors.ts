@@ -48,30 +48,28 @@ export const invalidConfig = (app: string, message: string): IntegrationError =>
 export const fromHttpStatus = (
   app: string,
   status: number,
-  detail?: string,
   retryAfterHeader?: string | number
 ): IntegrationError => {
-  const suffix = detail ? `: ${detail.slice(0, 200)}` : '';
   if (status === 429) {
     const seconds = Number(retryAfterHeader);
-    return new IntegrationError(app, 'RATE_LIMITED', `${app} rate limit hit${suffix}`, {
+    return new IntegrationError(app, 'RATE_LIMITED', `${app} rate limit hit`, {
       retryable: true,
       statusCode: status,
       retryAfterMs: Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : undefined,
     });
   }
   if (status === 401 || status === 403) {
-    return new IntegrationError(app, 'AUTH_FAILED', `${app} rejected the credentials (HTTP ${status})${suffix}`, {
+    return new IntegrationError(app, 'AUTH_FAILED', `${app} rejected the credentials (HTTP ${status})`, {
       statusCode: status,
     });
   }
   if (status === 408 || status >= 500) {
-    return new IntegrationError(app, 'UPSTREAM_ERROR', `${app} failed with HTTP ${status}${suffix}`, {
+    return new IntegrationError(app, 'UPSTREAM_ERROR', `${app} failed with HTTP ${status}`, {
       retryable: true,
       statusCode: status,
     });
   }
-  return new IntegrationError(app, 'REQUEST_REJECTED', `${app} rejected the request (HTTP ${status})${suffix}`, {
+  return new IntegrationError(app, 'REQUEST_REJECTED', `${app} rejected the request (HTTP ${status})`, {
     statusCode: status,
   });
 };
@@ -91,11 +89,11 @@ export const wrapSdkError = (app: string, err: any): IntegrationError => {
 
   if (typeof status === 'number' && status >= 100 && status < 600) {
     const retryAfter = err?.response?.headers?.['retry-after'] ?? err?.headers?.['retry-after'];
-    return fromHttpStatus(app, status, err?.message, retryAfter);
+    return fromHttpStatus(app, status, retryAfter);
   }
   // Google's OAuth client reports revoked/expired refresh tokens this way
   if (err?.message && /invalid_grant/i.test(err.message)) {
     return new IntegrationError(app, 'AUTH_FAILED', `${app} authorization expired or was revoked. Reconnect the app.`);
   }
-  return networkError(app, err?.code || err?.message || 'unknown error');
+  return networkError(app, err?.code || 'unknown error');
 };

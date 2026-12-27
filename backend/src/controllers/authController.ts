@@ -7,19 +7,31 @@ import { AuthRequest } from '../middleware/auth';
 import { SeedService } from '../services/seedService';
 import { sha256, safeEqual } from '../utils/crypto';
 import { jwtSecret, refreshSecret as refreshSecretKey } from '../utils/secrets';
+import { provisionDemoWorkspace } from '../services/demoService';
+import { LEGACY_DEMO_EMAIL } from '../services/demoPolicy';
 
-const ACCESS_TOKEN_TTL = '15m';
+const ACCESS_TOKEN_TTL_SECONDS = 15 * 60;
 const REFRESH_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60;
 const REFRESH_COOKIE = 'worksync_refresh';
 
 const accessSecret = (): string => jwtSecret();
 const refreshSecret = (): string => refreshSecretKey();
 
+const sessionSeconds = (user: IUser, maximum: number): number => user.expiresAt
+  ? Math.max(0, Math.min(maximum, Math.floor((user.expiresAt.getTime() - Date.now()) / 1000)))
+  : maximum;
+
+const publicUser = (user: IUser) => ({
+  id: user._id, name: user.name, email: user.email, preferences: user.preferences,
+  webhookKey: user.expiresAt ? '' : user.webhookKey, createdAt: user.createdAt,
+  ...(user.expiresAt ? { demoExpiresAt: user.expiresAt } : {}),
+});
+
 const generateToken = (user: IUser): string => {
   return jwt.sign(
-    { id: user._id, email: user.email, name: user.name },
+    { id: user._id, email: user.email, name: user.name, ...(user.expiresAt ? { demoExpiresAt: user.expiresAt.getTime() / 1000 } : {}) },
     accessSecret(),
-    { expiresIn: ACCESS_TOKEN_TTL }
+    { expiresIn: sessionSeconds(user, ACCESS_TOKEN_TTL_SECONDS) }
   );
 };
 
@@ -35,7 +47,7 @@ const generateRefreshToken = (user: IUser): { token: string; hash: string } => {
   const token = jwt.sign(
     { id: String(user._id), typ: 'refresh', jti: crypto.randomBytes(16).toString('hex') },
     refreshSecret(),
-    { expiresIn: REFRESH_TOKEN_TTL_SECONDS }
+    { expiresIn: sessionSeconds(user, REFRESH_TOKEN_TTL_SECONDS) }
   );
   return { token, hash: sha256(token) };
 };
@@ -46,7 +58,7 @@ const startSession = async (user: IUser, res: Response): Promise<string> => {
   await User.updateOne({ _id: user._id }, { refreshTokenHash: refresh.hash });
   res.cookie(REFRESH_COOKIE, refresh.token, {
     ...refreshCookieOptions(),
-    maxAge: REFRESH_TOKEN_TTL_SECONDS * 1000,
+    maxAge: sessionSeconds(user, REFRESH_TOKEN_TTL_SECONDS) * 1000,
   });
   return generateToken(user);
 };
@@ -71,7 +83,7 @@ export const register = async (req: Request, res: Response, next: NextFunction):
     }
 
     const existingUser = await User.findOne({ email: email.toLowerCase() });
-    if (existingUser) {
+    if (existingUser || email.toLowerCase() === LEGACY_DEMO_EMAIL) {
       res.status(400).json({ success: false, message: 'An account with this email already exists' });
       return;
     }
@@ -118,7 +130,7 @@ export const login = async (req: Request, res: Response, next: NextFunction): Pr
     }
 
     const user = await User.findOne({ email: email.toLowerCase() });
-    if (!user) {
+    if (!user || user.expiresAt || user.email === LEGACY_DEMO_EMAIL) {
       res.status(401).json({ success: false, message: 'Invalid email or password' });
       return;
     }
@@ -158,34 +170,15 @@ export const demoLogin = async (req: Request, res: Response, next: NextFunction)
       res.status(403).json({ success: false, message: 'Demo mode is disabled on this instance' });
       return;
     }
-    const demoEmail = 'demo@worksync.io';
-    let user = await User.findOne({ email: demoEmail });
-
-    if (!user) {
-      const salt = await bcrypt.genSalt(10);
-      const hashedPassword = await bcrypt.hash('DemoPass123!', salt);
-      user = await User.create({
-        name: 'Alex Rivera',
-        email: demoEmail,
-        password: hashedPassword,
-      });
-    }
-
-    await SeedService.seedUserData(user._id, true);
+    const user = await provisionDemoWorkspace();
     const token = await startSession(user, res);
 
+    res.setHeader('Cache-Control', 'no-store');
     res.status(200).json({
       success: true,
-      message: 'Logged in as Demo User',
+      message: 'Demo workspace ready',
       token,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        preferences: user.preferences,
-        webhookKey: user.webhookKey,
-        createdAt: user.createdAt,
-      },
+      user: publicUser(user),
     });
   } catch (error) {
     next(error);
@@ -214,7 +207,8 @@ export const refresh = async (req: Request, res: Response, next: NextFunction): 
     }
 
     const user = await User.findById(payload.id).select('+refreshTokenHash');
-    if (!user || !user.refreshTokenHash || !safeEqual(user.refreshTokenHash, sha256(presented))) {
+    if (!user || user.email === LEGACY_DEMO_EMAIL || sessionSeconds(user, REFRESH_TOKEN_TTL_SECONDS) <= 0 ||
+        !user.refreshTokenHash || !safeEqual(user.refreshTokenHash, sha256(presented))) {
       // Unknown or already-rotated token: treat as possible theft and revoke the session
       if (user) await User.updateOne({ _id: user._id }, { refreshTokenHash: null });
       res.clearCookie(REFRESH_COOKIE, refreshCookieOptions());
@@ -236,7 +230,7 @@ export const refresh = async (req: Request, res: Response, next: NextFunction): 
 
     res.cookie(REFRESH_COOKIE, next_.token, {
       ...refreshCookieOptions(),
-      maxAge: REFRESH_TOKEN_TTL_SECONDS * 1000,
+      maxAge: sessionSeconds(user, REFRESH_TOKEN_TTL_SECONDS) * 1000,
     });
     res.status(200).json({ success: true, token: generateToken(user) });
   } catch (error) {
@@ -275,14 +269,7 @@ export const getMe = async (req: AuthRequest, res: Response, next: NextFunction)
 
     res.status(200).json({
       success: true,
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        preferences: user.preferences,
-        webhookKey: user.webhookKey,
-        createdAt: user.createdAt,
-      },
+      user: publicUser(user),
     });
   } catch (error) {
     next(error);

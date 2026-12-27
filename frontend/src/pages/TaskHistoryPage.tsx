@@ -5,6 +5,7 @@ import { IExecution } from '../types';
 import { AppIcon } from '../components/AppIcon';
 import { StatusBadge } from '../components/StatusBadge';
 import { Modal } from '../components/Modal';
+import { StepTraceInspector } from '../components/StepTraceInspector';
 import {
   History,
   Search,
@@ -35,6 +36,29 @@ export const TaskHistoryPage: React.FC = () => {
   // Execution Details Modal
   const [selectedExecution, setSelectedExecution] = useState<IExecution | null>(null);
   const [detailsTab, setDetailsTab] = useState<'timeline' | 'payload' | 'logs'>('timeline');
+  const [detailPending, setDetailPending] = useState(false);
+  const [detailError, setDetailError] = useState('');
+  const selectedId = selectedExecution?._id;
+
+  useEffect(() => {
+    if (!selectedId) return;
+    const controller = new AbortController();
+    setDetailPending(true);
+    setDetailError('');
+    void api.getExecution(selectedId, controller.signal).then(data => {
+      if (!controller.signal.aborted) setSelectedExecution(data.execution);
+    }).catch(() => {
+      if (!controller.signal.aborted) setDetailError('The latest execution details could not be loaded. The history snapshot is shown below.');
+    }).finally(() => {
+      if (!controller.signal.aborted) setDetailPending(false);
+    });
+    return () => controller.abort();
+  }, [selectedId]);
+
+  const inspect = (execution: IExecution) => {
+    setDetailsTab('timeline');
+    setSelectedExecution(execution);
+  };
 
   // Clear confirmation
   const [isClearing, setIsClearing] = useState(false);
@@ -194,7 +218,7 @@ export const TaskHistoryPage: React.FC = () => {
                   return (
                     <tr
                       key={exec._id || (exec as any).id}
-                      onClick={() => setSelectedExecution(exec)}
+                      onClick={() => inspect(exec)}
                       className="hover:bg-slate-50/80 transition-colors cursor-pointer group"
                     >
                       <td className="py-4 pl-6 font-semibold text-slate-800 group-hover:text-brand-600">
@@ -236,9 +260,10 @@ export const TaskHistoryPage: React.FC = () => {
                       </td>
 
                       <td className="py-4 pr-6 text-right">
-                        <span className="text-xs text-brand-600 font-semibold inline-flex items-center gap-1 group-hover:underline">
+                        <button type="button" aria-label={`Inspect ${wfName}`} onClick={event => { event.stopPropagation(); inspect(exec); }}
+                          className="text-xs text-brand-600 font-semibold inline-flex items-center gap-1 group-hover:underline">
                           Inspect <ChevronRight size={14} />
-                        </span>
+                        </button>
                       </td>
                     </tr>
                   );
@@ -257,7 +282,7 @@ export const TaskHistoryPage: React.FC = () => {
           <div className="flex items-center justify-between w-full pr-4">
             <div className="flex items-center gap-2">
               <History size={18} className="text-brand-600" />
-              <span>Execution Inspection</span>
+              <span>Step Trace Inspector</span>
             </div>
             {selectedExecution && <StatusBadge status={selectedExecution.status} />}
           </div>
@@ -277,7 +302,7 @@ export const TaskHistoryPage: React.FC = () => {
               <div>
                 <span className="text-slate-400 block text-[11px]">Execution Duration</span>
                 <span className="font-mono font-semibold text-slate-800">
-                  {selectedExecution.duration || 0}ms
+                  {selectedExecution.duration === undefined ? 'Unavailable' : `${selectedExecution.duration} ms`}
                 </span>
               </div>
               <div>
@@ -299,6 +324,10 @@ export const TaskHistoryPage: React.FC = () => {
               </div>
             )}
 
+            {detailPending && <p role="status" className="text-xs text-slate-600">Loading execution details…</p>}
+            {detailError && <p role="alert" className="text-xs text-slate-700">{detailError}</p>}
+            {selectedExecution.mode === 'simulation' && <p className="text-xs text-slate-600">Simulated execution</p>}
+
             {/* Tabs */}
             <div className="flex border-b border-slate-200">
               <button
@@ -310,7 +339,7 @@ export const TaskHistoryPage: React.FC = () => {
                 }`}
               >
                 <CheckCircle2 size={14} />
-                Execution Steps ({selectedExecution.logs?.length || 0})
+                Execution Steps
               </button>
               <button
                 onClick={() => setDetailsTab('payload')}
@@ -332,45 +361,12 @@ export const TaskHistoryPage: React.FC = () => {
                 }`}
               >
                 <Terminal size={14} />
-                Raw JSON
+                Run JSON
               </button>
             </div>
 
             {/* Tab: Timeline */}
-            {detailsTab === 'timeline' && (
-              <div className="relative pl-6 space-y-4 before:absolute before:left-2.5 before:top-2 before:bottom-2 before:w-0.5 before:bg-slate-200">
-                {selectedExecution.logs?.map((stepLog, idx) => (
-                  <div key={idx} className="relative">
-                    <div
-                      className={`absolute -left-6 mt-1 w-5 h-5 rounded-full flex items-center justify-center text-white text-[10px] font-bold ${
-                        stepLog.status === 'success'
-                          ? 'bg-emerald-500'
-                          : stepLog.status === 'failed'
-                          ? 'bg-rose-500'
-                          : 'bg-slate-400'
-                      }`}
-                    >
-                      {stepLog.status === 'success' ? '✓' : stepLog.status === 'failed' ? '✕' : '•'}
-                    </div>
-
-                    <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
-                      <div className="flex items-center justify-between mb-1 text-xs">
-                        <span className="font-bold uppercase tracking-wider text-slate-500">
-                          {stepLog.step}
-                        </span>
-                        <span className="text-[11px] text-slate-400 font-mono">
-                          {new Date(stepLog.timestamp).toLocaleTimeString()}
-                        </span>
-                      </div>
-                      <h5 className="font-semibold text-slate-800 text-sm mb-1">{stepLog.title}</h5>
-                      <p className="text-xs text-slate-600 font-mono bg-white p-2 rounded border border-slate-200">
-                        {stepLog.message}
-                      </p>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+            {detailsTab === 'timeline' && <StepTraceInspector key={selectedExecution._id} execution={selectedExecution} />}
 
             {/* Tab: Payload */}
             {detailsTab === 'payload' && (

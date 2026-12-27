@@ -1,29 +1,36 @@
-# WorkSync ⚡
-### Enterprise-Grade Workflow Automation & Orchestration Platform
+# WorkSync
 
-> **Automate Your Work. Sync Everything.**  
-> WorkSync connects disparate SaaS applications and automates multi-step workflows with real-time execution, event-driven webhooks, scheduled triggers, and end-to-end cryptographic security.
+WorkSync is a workflow automation platform with a visual builder, webhook and scheduled triggers, background execution, and per-attempt traces.
 
-Inspired by industry standards like Zapier, n8n, and Make, **WorkSync** is a full-stack, distributed automation platform engineered for high-throughput workflow execution, visual pipeline design, resilient background job queuing, and real-time observability.
+[Open the live demo](https://work-sync-six.vercel.app) · [Local setup](#local-development-setup) · [Connector modes](#connector-modes)
 
----
+[![CI](https://github.com/lavanHarsha/WorkSync/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/lavanHarsha/WorkSync/actions/workflows/ci.yml)
 
-## 📑 Table of Contents
-- [System Architecture](#-system-architecture)
-- [Technology Stack](#-technology-stack)
-- [Core Features](#-core-features)
-- [Database Models & Schemas](#-database-models--schemas)
-- [Background Queue & Scheduling Architecture](#-background-queue--scheduling-architecture)
-- [Security & Cryptography](#-security--cryptography)
-- [API Reference](#-api-reference)
-- [Environment Variables](#-environment-variables)
-- [Local Development Setup](#-local-development-setup)
-- [Production Deployment Guide](#-production-deployment-guide)
-- [Verification & Automated Tests](#-verification--automated-tests)
+*45-second workflow-builder GIF goes here.*
+<!-- Replace the placeholder above with ![45-second workflow-builder walkthrough](docs/media/workflow-builder.gif) after recording. -->
+
+Select **One-Click Demo Login** to open a one-hour sandbox with sample workflows and run history. The landing page shows a preview while the API starts.
 
 ---
 
-## 🏗️ System Architecture
+## Table of Contents
+
+- [System Architecture](#system-architecture)
+- [Technology Stack](#technology-stack)
+- [Core Features](#core-features)
+- [Connector Modes](#connector-modes)
+- [Database Models & Schemas](#database-models--schemas)
+- [Background Queue & Scheduling Architecture](#background-queue--scheduling-architecture)
+- [Security & Cryptography](#security--cryptography)
+- [API Reference](#api-reference)
+- [Environment Variables](#environment-variables)
+- [Local Development Setup](#local-development-setup)
+- [Deployment Guide](#deployment-guide)
+- [Verification & Automated Tests](#verification--automated-tests)
+
+---
+
+## System Architecture
 
 WorkSync follows a decoupled client-server architecture with an asynchronous queue worker pattern:
 
@@ -47,7 +54,7 @@ WorkSync follows a decoupled client-server architecture with an asynchronous que
 │    MongoDB Atlas (Replica)   │ │  Upstash Redis (Serverless) │
 │  - Users & Integrations      │ │  - workflow-execution queue │
 │  - Workflows & Step Configs  │ │  - Repeatable cron schedules│
-│  - Audit Logs & Executions   │ │  - Trigger poller lock/state│
+│  - Audit Logs & Executions   │ │  - Recurring trigger polls  │
 └──────────────────────────────┘ └─────────────┬───────────────┘
                                                │
                                        Job Dispatch
@@ -114,7 +121,7 @@ WorkSync/
 
 ---
 
-## 💻 Technology Stack
+## Technology Stack
 
 ### Frontend
 - **Framework**: React 18 with TypeScript
@@ -125,7 +132,7 @@ WorkSync/
 - **HTTP Client**: Native Fetch with automatic 401 token refresh interceptor
 
 ### Backend API & Workers
-- **Runtime**: Node.js 20+ with TypeScript 5
+- Node.js 24 with TypeScript 5
 - **Web Framework**: Express 4
 - **Database Layer**: Mongoose 8 (MongoDB ODM)
 - **Task Queue & Scheduler**: BullMQ 6 + ioredis 6
@@ -133,17 +140,17 @@ WorkSync/
 - **Security**: Helmet, Cookie-Parser, CORS, Express-Rate-Limit, Zod validation
 - **Cryptography**: Node.js `crypto` (AES-256-GCM at-rest encryption, HMAC-SHA256 nonces, bcryptjs password hashing)
 
-### Cloud Infrastructure (100% Free Tier Supported)
-- **Primary Database**: MongoDB Atlas (Shared M0 Sandbox - 512MB free forever)
-- **Message Broker & Queue**: Upstash Redis (Serverless TLS - 10,000 commands/day free forever)
-- **API Server & Worker**: Render.com (Free Web Service) or Railway
-- **Client Hosting**: Vercel (Hobby Tier with global edge CDN)
+### Cloud Infrastructure
+
+- MongoDB Atlas M0 and Upstash Redis for hosted storage and queues
+- Render free web service for the API and worker, and Vercel Hobby for the frontend
+- Docker Compose for local MongoDB and Redis
 
 ---
 
-## 🌟 Core Features
+## Core Features
 
-### 1. Visual Drag-and-Drop Workflow Builder (`/workflows/create`, `/workflows/:id/edit`)
+### 1. Visual Workflow Builder (`/workflows/create`, `/workflows/:id/edit`)
 - **6-Step Pipeline Designer**:
   1. **Details**: Title, description, and status tags.
   2. **Trigger App**: Gmail, Google Sheets, Google Forms, GitHub, Notion, Webhooks, Cron Schedule.
@@ -152,46 +159,86 @@ WorkSync/
   5. **Action Config**: Dynamic message templating using `{{trigger.variable}}` tags.
   6. **Review & Test**: Interactive execution test modal with simulated payload generators.
 - **Dynamic Variable Interpolation**: Replaces placeholders like `{{trigger.subject}}`, `{{trigger.sender}}`, `{{trigger.body.url}}` in real-time.
-- **Multi-Condition Evaluator**: Supports complex branching rules (`contains`, `equals`, `not_contains`, `greater_than`, `less_than`, `exists`).
+- Conditions gate the action with `contains`, `equals`, `not_contains`, `greater_than`, `less_than`, and `exists`.
 
 ### 2. Dual-Engine Execution Pipeline
-- **Real-Time Webhook Ingestion**: Dedicated endpoint at `/api/workflows/webhook/:webhookId` supporting incoming payload parsing, signature verification, and instant execution.
-- **Background Cron & Poller**: Repeatable job scheduler sweeps integrated SaaS apps (Gmail inbox, Sheets rows, Form responses, GitHub commits/issues, Notion pages) and queues runs when new items appear.
+- `POST /api/workflows/webhook/:webhookId` accepts authenticated events for background dispatch.
+- Cron schedules and connector polls feed the same execution queue.
 - **Simulated Test Runner**: Safe sandbox execution modal on frontend for verifying workflows without altering live external data.
 
 ### 3. Asynchronous BullMQ Execution Queue
 - Decouples HTTP request ingestion from heavy third-party API dispatching.
-- Exponential backoff retry policies (2s, 4s, 8s) for resilience against third-party rate limits.
+- Retryable failures receive up to three attempts, with backoffs of 2 seconds and 4 seconds. [Queue implementation](backend/QUEUE_IMPLEMENTATION.md#execution-states-and-recovery)
 - Configurable job retention (24 hours for completed, 7 days for failed audits).
 
 ### 4. Interactive SaaS Dashboard (`/dashboard`)
 - Metric telemetry cards: Total Workflows, Active Workflows, Executed Tasks, Failed Tasks, Success Rate %.
 - Visual 7-day activity chart illustrating successful vs. failed runs.
-- Quick-toggle status switches and 1-click execution triggers.
+- Quick workflow activation controls and recent execution history.
 
 ### 5. Audit Logging & Execution History (`/history`)
-- Granular chronological execution logs with millisecond timestamps.
-- Inspection drawer showing full JSON payloads (raw trigger input, interpolated action payload, HTTP status codes, and provider responses).
+- The Step Trace Inspector shows measured node durations, redacted input/output diffs, and retry history.
+- Seeded demo runs show sample outcomes with timing marked unavailable.
 
 ### 6. App Marketplace & OAuth Central (`/apps`)
-- Pre-built integration cards for 9+ cloud services.
-- OAuth 2.0 flow with state nonce verification to eliminate CSRF attacks during redirects.
-- Encrypted storage of Access & Refresh tokens.
+- Connector setup supports OAuth, incoming webhook URLs, and API credentials according to the provider.
+- OAuth callbacks verify state, and integration credentials are encrypted at rest.
+
+## Connector Modes
+
+The tables describe operations implemented in the repository. **Live OAuth** requires a configured OAuth app, provider authorization, and access to the requested resource. **Webhook/API Key** uses signed HTTP, a provider webhook URL, or a provider token or API credential. **Sandbox/Simulated** uses sample or submitted data in the test runner. The demo simulates external actions. Live provider use depends on provider access, quotas, and any provider charges. [Polling adapters](backend/src/integrations/triggers.ts) · [Action dispatch](backend/src/integrations/index.ts) · [OAuth registry](backend/src/integrations/oauth.ts)
+
+### Triggers
+
+| Connector | Mode | Operation |
+| --- | --- | --- |
+| Gmail | Live OAuth | Poll new inbox email or email with attachments. |
+| Google Sheets | Live OAuth | Poll appended rows in a configured sheet. |
+| Google Forms | Live OAuth | Poll new form responses. |
+| GitHub | Live OAuth | Poll newly opened issues or pull requests in a repository. |
+| Notion | Live OAuth | Poll new items in a configured database. |
+| Airtable | Webhook/API Key | Poll new records using an Airtable token. |
+| Webhooks | Webhook/API Key | Receive JSON over an authenticated HTTP `POST`. |
+| WorkSync schedule | Built-in | Run on a UTC cron schedule. |
+| Slack | Sandbox/Simulated | Simulate a channel message or mention. |
+| Discord | Sandbox/Simulated | Simulate a channel message. |
+| Stripe | Sandbox/Simulated | Build and test sample payment or customer events. |
+| Microsoft Teams, OpenAI, Telegram, Twilio | Unavailable | No connector trigger is offered. |
+
+The builder also lists Gmail starred email and Google Sheets updated-row options. The live pollers use the inbox and append-only detection described above.
+
+### Actions
+
+| Connector | Mode | Operation |
+| --- | --- | --- |
+| Gmail | Live OAuth | Send email. |
+| Google Sheets | Live OAuth | Append a row. |
+| GitHub | Live OAuth | Create an issue. |
+| Notion | Live OAuth | Create a database page. |
+| Slack | Webhook/API Key | Post to the channel configured by an incoming webhook. |
+| Discord | Webhook/API Key | Post a message through a Discord webhook. |
+| Microsoft Teams | Webhook/API Key | Post a message through a Teams webhook. |
+| Webhooks | Webhook/API Key | Send an HTTP request with configurable headers and body. |
+| Airtable | Webhook/API Key | Create a record. |
+| OpenAI | Webhook/API Key | Generate text, summarize text, or classify sentiment. |
+| Telegram | Webhook/API Key | Send a message using a bot token. |
+| Twilio | Webhook/API Key | Send an SMS using Twilio credentials. |
+| Stripe | Webhook/API Key | Create a customer. |
+| Google Forms, WorkSync schedule | Unavailable | No connector action is offered. |
 
 ---
 
-## 🗄️ Database Models & Schemas
+## Database Models & Schemas
 
 ### 1. `User` Model (`backend/src/models/User.ts`)
 | Field | Type | Details |
 | :--- | :--- | :--- |
 | `name` | `String` | Required, trimmed |
 | `email` | `String` | Required, unique, indexed, lowercase |
-| `password` | `String` | bcrypt hash (rounds = 10), excluded from queries by default (`select: false`) |
-| `role` | `String` | Enum: `user` \| `admin` |
+| `password` | `String` | bcrypt hash for regular accounts |
 | `refreshTokenHash` | `String` | SHA-256 hash of active refresh token for rotation verification |
 | `preferences` | `Object` | Email digests, error alerts, retry toggles |
-| `apiKey` | `String` | Unique personal API key for webhook attribution |
+| `expiresAt` | `Date` | TTL cleanup for a demo account |
 
 ### 2. `Workflow` Model (`backend/src/models/Workflow.ts`)
 | Field | Type | Details |
@@ -202,81 +249,83 @@ WorkSync/
 | `trigger` | `Object` | `app`, `event`, `parameters`, `webhookId` |
 | `action` | `Object` | `app`, `action`, `parameters` |
 | `conditions` | `Array` | Logical filters: `field`, `operator`, `value` |
-| `triggerState` | `Object` | Cursor tracking (e.g. `historyId`, `lastRow`, `lastTimestamp`) |
-| `executionCount` | `Number` | Total successful executions |
-| `failureCount` | `Number` | Total failed executions |
+| `triggerState` | `Object` | Connector cursor and polling metadata |
+| `cursorRevision` | `Number` | Optimistic revision used to guard cursor updates |
+| `executionCount` | `Number` | Recorded terminal runs and inline simulations |
 
 ### 3. `Execution` Model (`backend/src/models/Execution.ts`)
 | Field | Type | Details |
 | :--- | :--- | :--- |
 | `workflowId` | `ObjectId` | Indexed reference to `Workflow` |
 | `userId` | `ObjectId` | Indexed reference to `User` |
-| `status` | `String` | Enum: `running` \| `success` \| `failed` \| `filtered` |
-| `triggerData` | `Object` | Snapshot of trigger payload |
-| `steps` | `Array` | Array of step logs with step name, status, duration, input, and output |
+| `status` | `String` | `pending`, `queued`, `running`, `retrying`, `succeeded`, `failed`, or `skipped` |
+| `triggerData` | `Object` | Sanitized snapshot of the trigger payload |
+| `attempts` | `Array` | Attempt journal with step logs, timing, and retry details |
+| `clearedAt` | `Date` | Hides a run from history while preserving its deduplication receipt |
 | `error` | `String` | Sanitized error message if execution failed |
 | `duration` | `Number` | Total runtime in milliseconds |
 
 ### 4. `Integration` Model (`backend/src/models/Integration.ts`)
 | Field | Type | Details |
 | :--- | :--- | :--- |
-| `userId` | `ObjectId` | Reference to `User` (Compound unique index with `app`) |
-| `app` | `String` | Enum: `gmail`, `google_sheets`, `github`, `notion`, etc. |
-| `authType` | `String` | `oauth2` \| `api_key` \| `webhook_url` |
-| `encryptedCredentials` | `String` | AES-256-GCM cipher string: `v1:<iv>:<tag>:<ciphertext>` |
-| `status` | `String` | `connected` \| `disconnected` \| `expired` |
+| `userId` | `ObjectId` | Reference to `User`, unique together with `appId` |
+| `appId` | `String` | Connector identifier |
+| `authData` | `Object` | Encrypted connector credentials, excluded from API responses |
+| `connected` | `Boolean` | Stored connection flag |
 
 ---
 
-## 🔄 Background Queue & Scheduling Architecture
+## Background Queue & Scheduling Architecture
 
 WorkSync uses **BullMQ** over Redis to prevent long-running tasks from locking the Express event loop:
 
 1. **Repeatable Poller (`poll-triggers`)**:
    - Every minute, a background worker sweeps enabled workflows whose triggers require polling (e.g., checking for unread emails in Gmail or newly added rows in Google Sheets).
-   - Uses cursor-based pagination stored in `Workflow.triggerState` so duplicate runs are never triggered.
+   - Stores event receipts before advancing the cursor with a revision check.
 
 2. **Cron Scheduler (`scheduleRepeatableJob`)**:
-   - Workflows with a `schedule` trigger convert natural intervals (`every_minute`, `every_hour`, `every_day`) into Redis Repeatable Schedulers.
+   - Workflows with a `schedule` trigger register UTC cron schedules in BullMQ.
 
 3. **Job Worker (`executionWorker`)**:
    - Workers pick jobs off the queue, pull encrypted credentials from MongoDB, decrypt them in memory, run the interpolation engine, execute outbound API calls, and persist step telemetry back to the database.
 
----
-
-## 🔐 Security & Cryptography
-
-- **At-Rest Token Encryption**: All third-party OAuth access tokens and refresh tokens are encrypted using **AES-256-GCM** via [backend/src/utils/crypto.ts](file:///c:/Users/lavan/Desktop/WorkSync/backend/src/utils/crypto.ts). Every encrypted record contains a unique 12-byte initialization vector (IV) and 16-byte authentication tag to guarantee integrity.
-- **JWT Architecture with Token Rotation**:
-  - **Access Token**: Short-lived (15 minutes), signed with `JWT_SECRET`.
-  - **Refresh Token**: Long-lived (7 days), stored in an `httpOnly`, `secure`, `sameSite: none` cookie, with its SHA-256 hash stored in MongoDB. Every refresh rotates both the token and its stored hash, immediately revoking compromised sessions if token reuse is detected.
-- **CORS & Reverse Proxy Defense**: Strict origin validation with automatic fallback for production Vercel domains, custom headers, and rate limiting (100 requests per 15 minutes for public endpoints).
+MongoDB stores the terminal run and attempt journal independently of Redis job retention. A downstream service can apply an action before a worker loses confirmation, so a retry can repeat external side effects. [Execution states and recovery](backend/QUEUE_IMPLEMENTATION.md#execution-states-and-recovery)
 
 ---
 
-## 📡 API Reference
+## Security & Cryptography
+
+- Connector credentials are encrypted at rest with AES-256-GCM. [Encryption utility](backend/src/utils/crypto.ts)
+- Regular accounts use 15-minute access tokens and rotating refresh cookies with a seven-day lifetime. Demo session tokens are capped by the workspace expiry.
+- Webhook ingestion verifies HMAC against the raw request body or accepts the workflow's secret header. Login, demo creation, and webhook ingestion have separate rate limits.
+
+---
+
+## API Reference
+
+Run the backend and open `/api/docs` for Swagger UI or `/api/docs/openapi.json` for the generated OpenAPI 3.1 document. [Zod-backed API specification](backend/src/docs/openApi.ts)
 
 ### Authentication (`/api/auth`)
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | `POST` | `/api/auth/register` | Register new user account |
 | `POST` | `/api/auth/login` | Authenticate user & issue tokens |
-| `POST` | `/api/auth/demo` | 1-Click demo login with pre-seeded data |
+| `POST` | `/api/auth/demo` | Create an expiring sandbox with seeded workflows and history |
 | `POST` | `/api/auth/refresh` | Rotate refresh token & issue new access token |
 | `POST` | `/api/auth/logout` | Invalidate refresh token & clear cookies |
 | `GET` | `/api/auth/me` | Fetch authenticated user profile |
-| `PUT` | `/api/auth/profile` | Update user name & email |
+| `PUT` | `/api/auth/profile` | Update the display name |
 | `PUT` | `/api/auth/password` | Change password with current password verification |
 | `PUT` | `/api/auth/preferences` | Update notification preferences |
 
 ### Workflows (`/api/workflows`)
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
-| `GET` | `/api/workflows` | List workflows (supports filters: `status`, `search`, `page`) |
+| `GET` | `/api/workflows` | List workflows with status, search, and sort options |
 | `POST` | `/api/workflows` | Create a new workflow |
 | `GET` | `/api/workflows/:id` | Get workflow details |
 | `PUT` | `/api/workflows/:id` | Update workflow definition |
-| `DELETE`| `/api/workflows/:id` | Delete workflow and associated history |
+| `DELETE`| `/api/workflows/:id` | Delete a workflow and archive its execution history |
 | `PATCH`| `/api/workflows/:id/toggle` | Toggle enabled/disabled status |
 | `POST` | `/api/workflows/:id/duplicate`| Clone an existing workflow |
 | `POST` | `/api/workflows/:id/test` | Trigger simulated test execution |
@@ -287,7 +336,7 @@ WorkSync uses **BullMQ** over Redis to prevent long-running tasks from locking t
 | :--- | :--- | :--- |
 | `GET` | `/api/history` | List execution logs with status filters |
 | `GET` | `/api/history/:id` | Inspect granular execution run details & steps |
-| `DELETE`| `/api/history` | Clear task audit history |
+| `DELETE`| `/api/history` | Archive execution history and preserve deduplication receipts |
 
 ### Analytics & Apps (`/api/analytics`, `/api/apps`)
 | Method | Endpoint | Description |
@@ -297,7 +346,7 @@ WorkSync uses **BullMQ** over Redis to prevent long-running tasks from locking t
 | `POST` | `/api/apps/:appId/connect` | Store API key / webhook credentials |
 | `GET` | `/api/apps/:appId/oauth/start`| Initiate OAuth consent flow |
 | `GET` | `/api/apps/:appId/oauth/callback`| OAuth callback with state verification |
-| `POST` | `/api/apps/:appId/disconnect` | Revoke credentials & delete integration record |
+| `POST` | `/api/apps/:appId/disconnect` | Disconnect an app in WorkSync |
 
 ### System Probe (`/api/health`)
 | Method | Endpoint | Description |
@@ -306,7 +355,7 @@ WorkSync uses **BullMQ** over Redis to prevent long-running tasks from locking t
 
 ---
 
-## ⚙️ Environment Variables
+## Environment Variables
 
 ### Backend (`backend/.env`)
 ```env
@@ -321,14 +370,14 @@ REDIS_URL=rediss://default:<password>@<endpoint>.upstash.io:6379
 # Cryptography (64 hex characters = 32 bytes)
 ENCRYPTION_KEY=replace_with_64_character_hex_string_generate_using_crypto
 
-# JWT Configuration (Minimum 32 characters in production)
+# JWT signing secrets
 JWT_SECRET=replace_with_random_string_at_least_32_characters
 JWT_REFRESH_SECRET=replace_with_random_string_at_least_32_characters
 
 # CORS & Domains (No trailing slashes)
-API_PUBLIC_URL=https://worksync-backend.onrender.com
-FRONTEND_URL=https://worksync.vercel.app
-CORS_ORIGINS=https://worksync.vercel.app
+API_PUBLIC_URL=https://your-service.onrender.com
+FRONTEND_URL=https://your-project.vercel.app
+CORS_ORIGINS=https://your-project.vercel.app
 
 # Optional OAuth Integrations
 GOOGLE_CLIENT_ID=
@@ -341,32 +390,30 @@ NOTION_CLIENT_SECRET=
 
 ### Frontend (`frontend/.env`)
 ```env
-VITE_API_URL=https://worksync-backend.onrender.com/api
+VITE_API_URL=/api
 ```
 
 ---
 
-## 🛠️ Local Development Setup
+## Local Development Setup
 
-### 1. Clone & Install Dependencies
+### 1. Clone and install dependencies with Node.js 24
 ```bash
 git clone https://github.com/lavanHarsha/WorkSync.git
 cd WorkSync
 
-# Install backend dependencies
-cd backend
-npm install
-
-# Install frontend dependencies
-cd ../frontend
-npm install
+npm ci
+npm ci --prefix backend
+npm ci --prefix frontend
 ```
 
-### 2. Configure Environment Files
-Copy `.env.example` in both directories:
+### 2. Configure the backend and start its dependencies
+
+Copy the [local environment template](.env.example) into `backend/.env` and fill in the local secrets. The frontend uses the Vite API proxy by default. [Optional frontend environment template](frontend/.env.example)
+
 ```bash
-# In backend/
-cp .env.example .env
+cp .env.example backend/.env
+docker compose up -d --wait mongo redis
 
 # Generate encryption key:
 node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
@@ -390,20 +437,13 @@ cd frontend && npm run dev
 
 ---
 
-## 🚀 Production Deployment Guide
+## Deployment Guide
 
-WorkSync is architected to run permanently on free-tier cloud infrastructure:
+### 1. Database (MongoDB Atlas M0)
 
-### 1. Database (MongoDB Atlas M0 - Free Forever)
-1. Sign up at [MongoDB Atlas](https://www.mongodb.com/cloud/atlas/register) and create a **Free M0** cluster in AWS.
-2. Under **Network Access**, add `0.0.0.0/0` (Allow Access from Anywhere).
-3. Under **Database Access**, create a user with `Read and write to any database` privileges.
-4. Copy the connection string:
-   ```text
-   mongodb+srv://<username>:<password>@<cluster>.mongodb.net/worksync?retryWrites=true&w=majority
-   ```
+Create a free cluster, configure network access for the backend, and provide a database user scoped to the WorkSync database. Set its connection string as `MONGODB_URI`. [MongoDB Atlas](https://www.mongodb.com/cloud/atlas/register)
 
-### 2. Task Queue (Upstash Redis - Free Forever)
+### 2. Task Queue (Upstash Redis)
 1. Sign up at [Upstash](https://console.upstash.com/) and create a Regional Redis database.
 2. Select the **TCP** tab under Connect and copy the `rediss://...` connection URL.
 
@@ -411,44 +451,33 @@ WorkSync is architected to run permanently on free-tier cloud infrastructure:
 1. In the [Render Dashboard](https://dashboard.render.com/), create a **New Web Service** connected to your repository.
 2. Set:
    - **Root Directory**: `backend`
-   - **Build Command**: `npm install && npm run build`
+   - **Build Command**: `npm ci && npm run build`
    - **Start Command**: `npm start`
    - **Instance Type**: `Free`
 3. Add the environment variables from the Backend table above.
-4. Deploy and copy your assigned service URL (e.g. `https://worksync-backend.onrender.com`).
+4. Deploy and use the assigned service URL as `API_PUBLIC_URL`. Free instances can sleep, which delays the first backend response.
 
 ### 4. Frontend Deployment (Vercel)
-1. In the [Vercel Dashboard](https://vercel.com/), click **Add New Project** and import your repository.
+1. Import your repository on the [Vercel New Project page](https://vercel.com/new).
 2. Set:
    - **Root Directory**: `frontend`
    - **Framework Preset**: `Vite`
-3. Add Environment Variable:
-   - `VITE_API_URL` = `https://worksync-backend.onrender.com/api`
-4. Click **Deploy**. Vercel will deploy your site with automatic SPA routing via `vercel.json`.
+3. Point the API rewrite at your assigned Render URL and keep `VITE_API_URL=/api` so browser requests use the frontend origin. [Frontend Vercel configuration](frontend/vercel.json)
+4. Deploy and set the backend's `FRONTEND_URL` and `CORS_ORIGINS` to the Vercel URL. [Optional health probe setup](backend/QUEUE_IMPLEMENTATION.md#demo-workspace-and-api-docs)
 
 ---
 
-## 🧪 Verification & Automated Tests
+## Verification & Automated Tests
 
-WorkSync includes automated test suites covering cryptography, JWT authentication middleware, condition logic, variable interpolation, and the workflow execution engine.
-
-Run tests in the backend:
 ```bash
-cd backend
-npm run test
+npm test --prefix backend
+node scripts/check-readme-links.mjs
 ```
 
-Expected result:
-```
- ✓ src/utils/crypto.test.ts (6 tests)
- ✓ src/middleware/auth.test.ts (5 tests)
- ✓ src/services/executionEngine.test.ts (17 tests)
-
- Test Files  3 passed (3)
-      Tests  28 passed (28)
-```
+The integration suite uses Dockerized MongoDB and Redis. It exercises trigger-to-worker execution, overlapping polls, webhook verification, retry recovery, demo isolation, and trace redaction. Provider reads and outbound HTTP use fixtures. The README check verifies repository files, image paths, and Markdown headings offline. [Run the integration suite](backend/QUEUE_IMPLEMENTATION.md#run-the-integration-suite) · [GitHub Actions workflow](.github/workflows/ci.yml)
 
 ---
 
-## 📄 License
-This project is licensed under the MIT License.
+## License
+
+[MIT License](LICENSE)

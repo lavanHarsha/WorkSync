@@ -2,15 +2,16 @@ import { Response, NextFunction } from 'express';
 import { Execution } from '../models/Execution';
 import { AuthRequest } from '../middleware/auth';
 import { getJobStatus } from '../queues/executionQueue';
+import { redactText } from '../utils/traceRedaction';
 
 export const getExecutions = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const userId = req.user?.id;
     const { status, workflowId, limit = 50, page = 1 } = req.query;
 
-    const query: any = { userId };
+    const query: any = { userId, clearedAt: null };
     if (status && status !== 'all') {
-      query.status = status;
+      query.status = status === 'success' || status === 'succeeded' ? { $in: ['succeeded', 'success'] } : status;
     }
     if (workflowId) {
       query.workflowId = workflowId;
@@ -22,7 +23,8 @@ export const getExecutions = async (req: AuthRequest, res: Response, next: NextF
 
     const total = await Execution.countDocuments(query);
     const executions = await Execution.find(query)
-      .populate('workflowId', 'name trigger action enabled')
+      .select('-attempts')
+      .populate('workflowId', 'name trigger.app trigger.event action.app action.action enabled')
       .sort({ startedAt: -1 })
       .skip(skip)
       .limit(limitNum);
@@ -42,8 +44,8 @@ export const getExecutions = async (req: AuthRequest, res: Response, next: NextF
 export const getExecutionById = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const userId = req.user?.id;
-    const execution = await Execution.findOne({ _id: req.params.id, userId })
-      .populate('workflowId', 'name trigger action description enabled');
+    const execution = await Execution.findOne({ _id: req.params.id, userId, clearedAt: null })
+      .populate('workflowId', 'name trigger.app trigger.event action.app action.action description enabled');
 
     if (!execution) {
       res.status(404).json({ success: false, message: 'Execution record not found' });
@@ -69,7 +71,7 @@ export const getExecutionById = async (req: AuthRequest, res: Response, next: Ne
 export const clearHistory = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
     const userId = req.user?.id;
-    await Execution.deleteMany({ userId });
+    await Execution.updateMany({ userId, clearedAt: null }, { $set: { clearedAt: new Date() } });
 
     res.status(200).json({
       success: true,
@@ -86,7 +88,7 @@ export const getExecutionStatus = async (req: AuthRequest, res: Response, next: 
     const { id } = req.params;
 
     // First check if execution exists and belongs to user
-    const execution = await Execution.findOne({ _id: id, userId });
+    const execution = await Execution.findOne({ _id: id, userId, clearedAt: null });
 
     if (!execution) {
       res.status(404).json({ success: false, message: 'Execution not found' });
@@ -101,7 +103,7 @@ export const getExecutionStatus = async (req: AuthRequest, res: Response, next: 
 
     // Map queue status to execution status
     let currentStatus = execution.status;
-    if (jobStatus) {
+    if (jobStatus && !execution.source) {
       switch (jobStatus.status) {
         case 'waiting':
         case 'delayed':
@@ -128,7 +130,7 @@ export const getExecutionStatus = async (req: AuthRequest, res: Response, next: 
       startedAt: execution.startedAt,
       completedAt: execution.completedAt,
       duration: execution.duration,
-      error: execution.error || jobStatus?.failedReason,
+      error: execution.error ? redactText(execution.error) : undefined,
     });
   } catch (error) {
     next(error);

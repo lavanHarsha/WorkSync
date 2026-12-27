@@ -3,11 +3,12 @@ import Redis from 'ioredis';
 import logger from '../utils/logger';
 
 /** Creates a BullMQ-compatible Redis connection whose errors are logged once instead of spamming stderr. */
-export const createRedisConnection = (label: string): Redis => {
+export const createRedisConnection = (label: string, blocking = false): Redis => {
   const url = process.env.REDIS_URL || 'redis://127.0.0.1:6379';
   const isTls = url.startsWith('rediss://');
   const conn = new Redis(url, {
-    maxRetriesPerRequest: null,
+    maxRetriesPerRequest: blocking ? null : 1,
+    ...(blocking ? {} : { enableOfflineQueue: false, commandTimeout: 5000 }),
     retryStrategy: (times) => Math.min(times * 1000, 15000),
     ...(isTls ? { tls: { rejectUnauthorized: false } } : {}),
   });
@@ -23,25 +24,33 @@ export const createRedisConnection = (label: string): Redis => {
   return conn;
 };
 
-const redisConnection = createRedisConnection('queue');
+let redisConnection: Redis | undefined;
+let executionQueue: Queue<ExecutionJobData> | undefined;
 
-export const getRedis = (): Redis => redisConnection;
+export const getRedis = (): Redis => redisConnection ??= createRedisConnection('queue');
+export const EXECUTION_QUEUE_NAME = 'workflow-execution';
+export const EXECUTION_QUEUE_PREFIX = process.env.EXECUTION_QUEUE_PREFIX || 'bull';
+export const RUN_ATTEMPTS = 3;
+export const RUN_BACKOFF_MS = 2000;
 
 export interface ExecutionJobData {
-  workflowId: string;
-  userId: string;
+  runId?: string;
+  attemptOffset?: number;
+  workflowId?: string;
+  userId?: string;
   customTriggerData?: Record<string, any>;
   isLiveWebhook?: boolean;
   isScheduled?: boolean;
 }
 
-export const executionQueue = new Queue<ExecutionJobData>('workflow-execution', {
-  connection: redisConnection,
+export const getExecutionQueue = (): Queue<ExecutionJobData> => executionQueue ??= new Queue(EXECUTION_QUEUE_NAME, {
+  connection: getRedis(),
+  prefix: EXECUTION_QUEUE_PREFIX,
   defaultJobOptions: {
-    attempts: 3,
+    attempts: RUN_ATTEMPTS,
     backoff: {
-      type: 'exponential',
-      delay: 2000, // Start with 2s, doubles each retry
+      type: 'execution-exponential',
+      delay: RUN_BACKOFF_MS,
     },
     removeOnComplete: {
       age: 24 * 3600, // Keep completed jobs for 24 hours
@@ -53,39 +62,16 @@ export const executionQueue = new Queue<ExecutionJobData>('workflow-execution', 
   },
 });
 
-/**
- * Add a workflow execution job to the queue
- */
-export const enqueueWorkflowExecution = async (
-  data: ExecutionJobData,
-  options?: { jobId?: string; delay?: number }
-) => {
-  try {
-    const job = await executionQueue.add('execute-workflow', data, {
-      jobId: options?.jobId,
-      delay: options?.delay,
-    });
+export const runJobId = (runId: string): string => `run-${runId}`;
+export const runBackoff = (attempt: number): number => RUN_BACKOFF_MS * 2 ** (attempt - 1);
 
-    return {
-      jobId: job.id,
-      executionId: job.id, // Use job ID as execution ID for tracking
-    };
-  } catch (queueErr: any) {
-    logger.warn({ error: queueErr?.message }, 'BullMQ enqueue failed, executing workflow inline as fallback');
-    const { Workflow } = await import('../models/Workflow');
-    const { ExecutionEngine } = await import('../services/executionEngine');
-    const wf = await Workflow.findById(data.workflowId);
-    if (!wf || !wf.enabled) {
-      return { jobId: 'skipped', executionId: 'skipped' };
-    }
-    const exec = await ExecutionEngine.executeWorkflow(wf, data.userId, {
-      customTriggerData: data.customTriggerData,
-      isLiveWebhook: data.isLiveWebhook,
-    });
-    return {
-      jobId: exec._id.toString(),
-      executionId: exec._id.toString(),
-    };
+export const closeExecutionQueue = async () => {
+  try {
+    await executionQueue?.close();
+  } finally {
+    redisConnection?.disconnect();
+    executionQueue = undefined;
+    redisConnection = undefined;
   }
 };
 
@@ -99,7 +85,7 @@ export const scheduleRepeatableJob = async (
 ) => {
   const jobId = `schedule:${workflowId}`;
 
-  await executionQueue.upsertJobScheduler(
+  await getExecutionQueue().upsertJobScheduler(
     jobId,
     { pattern: cronPattern, tz: 'UTC' },
     {
@@ -120,7 +106,7 @@ export const scheduleRepeatableJob = async (
  */
 export const removeScheduledJob = async (workflowId: string) => {
   const jobId = `schedule:${workflowId}`;
-  await executionQueue.removeJobScheduler(jobId);
+  await getExecutionQueue().removeJobScheduler(jobId);
 };
 
 /** How often external-app triggers (Gmail, Sheets, Forms, GitHub, Notion) are polled. */
@@ -128,12 +114,12 @@ export const TRIGGER_POLL_INTERVAL_MS = Number(process.env.TRIGGER_POLL_INTERVAL
 
 /** Registers the single recurring job that drives every polling trigger. Safe to call on every boot. */
 export const registerTriggerPoller = async () => {
-  await executionQueue.upsertJobScheduler(
+  await getExecutionQueue().upsertJobScheduler(
     'trigger-poller',
     { every: TRIGGER_POLL_INTERVAL_MS },
     {
       name: 'poll-triggers',
-      data: { workflowId: '', userId: '' },
+      data: {},
       opts: { attempts: 1, removeOnComplete: true, removeOnFail: 50 },
     }
   );
@@ -143,24 +129,18 @@ export const registerTriggerPoller = async () => {
  * Get job status for polling
  */
 export const getJobStatus = async (jobId: string) => {
-  const job = await executionQueue.getJob(jobId);
+  if (getRedis().status !== 'ready') return { status: 'unavailable' };
+  try {
+    const job = await getExecutionQueue().getJob(jobId);
+    if (!job) return { status: 'not_found' };
 
-  if (!job) {
-    return { status: 'not_found' };
+    return {
+      status: await job.getState(),
+      progress: job.progress,
+      processedOn: job.processedOn,
+      finishedOn: job.finishedOn,
+    };
+  } catch {
+    return { status: 'unavailable' };
   }
-
-  const state = await job.getState();
-  const progress = job.progress;
-
-  return {
-    status: state, // 'waiting', 'active', 'completed', 'failed', 'delayed'
-    progress,
-    data: job.data,
-    returnvalue: job.returnvalue,
-    failedReason: job.failedReason,
-    processedOn: job.processedOn,
-    finishedOn: job.finishedOn,
-  };
 };
-
-export default executionQueue;

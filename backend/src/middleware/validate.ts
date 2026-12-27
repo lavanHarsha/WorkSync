@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { ZodTypeAny } from 'zod';
 
-interface RequestSchemas {
+export interface RequestSchemas {
   body?: ZodTypeAny;
   params?: ZodTypeAny;
   query?: ZodTypeAny;

@@ -26,7 +26,9 @@ export type ActionApp =
   | 'twilio'
   | 'stripe';
 
-export type ExecutionStatus = 'success' | 'running' | 'failed' | 'queued';
+export const RUN_STATES = ['pending', 'queued', 'running', 'retrying', 'succeeded', 'failed', 'skipped'] as const;
+export type RunState = (typeof RUN_STATES)[number];
+export type ExecutionStatus = RunState | 'success'; // historical executions
 
 export interface ITriggerConfig {
   app: TriggerApp;
@@ -53,5 +55,12 @@ export interface IExecutionStepLog {
   status: 'success' | 'failed' | 'skipped';
   message: string;
   timestamp: Date;
+  durationMs?: number;
+  diff?: TraceDiff;
   data?: any;
+}
+
+export interface TraceDiff {
+  changes: Array<{ path: string; before?: unknown; after?: unknown }>;
+  truncated: boolean;
 }
