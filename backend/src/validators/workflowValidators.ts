@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { hasIntegrationAction } from '../integrations';
 
 export const objectId = z.string().regex(/^[a-fA-F0-9]{24}$/, 'Invalid id');
 
@@ -40,10 +41,12 @@ const actionSchema = z.object({
     'airtable',
     'twilio',
     'stripe',
+    'linear',
+    'todoist',
   ]),
   action: z.string().trim().min(1).max(100),
   parameters: params.optional().default({}),
-});
+}).refine(config => hasIntegrationAction(config.app, config.action), { path: ['action'], message: 'Choose an action supported by this connector' });
 
 const conditionSchema = z.object({
   field: z.string().max(200).optional(),
@@ -78,7 +81,7 @@ export const getWorkflowsSchema = {
   query: z.object({
     status: z.enum(['active', 'inactive', 'all']).optional(),
     search: z.string().max(200).optional(),
-    sort: z.enum(['lastExecuted', 'name', 'executions']).optional(),
+    sort: z.enum(['recent', 'lastExecuted', 'name', 'executions']).optional(),
   }),
 };
 

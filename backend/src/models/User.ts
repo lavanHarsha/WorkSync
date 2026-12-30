@@ -1,4 +1,5 @@
 import mongoose, { Document, Schema } from 'mongoose';
+import { accountEmail } from '../validators/authValidators';
 
 export interface IUser extends Document {
   name: string;
@@ -32,10 +33,10 @@ const userSchema = new Schema<IUser>(
       unique: true,
       lowercase: true,
       trim: true,
-      match: [
-        /^\w+([.-]?\w+)*@\w+([.-]?\w+)*(\.\w{2,3})+$/,
-        'Please provide a valid email address',
-      ],
+      validate: {
+        validator: (value: string) => accountEmail.safeParse(value).success,
+        message: 'Please provide a valid email address',
+      },
     },
     password: {
       type: String,

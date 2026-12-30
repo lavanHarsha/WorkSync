@@ -3,7 +3,7 @@ import jwt from 'jsonwebtoken';
 import { GOOGLE_SCOPES, googleOAuthClient } from './google';
 import { IntegrationError, invalidConfig } from './errors';
 import { safeRequest } from './http';
-import { oauthStateSecret } from '../utils/secrets';
+import { frontendOrigins, isProduction, oauthStateSecret } from '../utils/secrets';
 
 export const OAUTH_APPS = ['gmail', 'google_sheets', 'google_forms', 'github', 'notion'] as const;
 export type OAuthApp = (typeof OAUTH_APPS)[number];
@@ -29,37 +29,11 @@ export const sanitizeReturnTo = (rawUrl?: string): string | null => {
     const parsed = new URL(rawUrl.trim());
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
 
-    const host = parsed.hostname.toLowerCase();
-    // Allow localhost / loopback for local development
-    if (host === 'localhost' || host === '127.0.0.1') {
+    if (!isProduction() && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
       return parsed.origin;
     }
 
-    // Allow all Vercel deployments (*.vercel.app)
-    if (host.endsWith('.vercel.app')) {
-      return parsed.origin;
-    }
-
-    // Allow configured FRONTEND_URL or CORS_ORIGINS
-    const allowed = [
-      process.env.FRONTEND_URL,
-      ...(process.env.CORS_ORIGINS || '').split(','),
-    ]
-      .filter(Boolean)
-      .map((entry) => {
-        try {
-          return new URL(entry!.trim()).origin.toLowerCase();
-        } catch {
-          return '';
-        }
-      })
-      .filter(Boolean);
-
-    if (allowed.includes(parsed.origin.toLowerCase())) {
-      return parsed.origin;
-    }
-
-    return null;
+    return frontendOrigins().includes(parsed.origin) ? parsed.origin : null;
   } catch {
     return null;
   }
@@ -96,13 +70,12 @@ export const verifyState = (
     throw invalidConfig(appId, 'OAuth state mismatch. Please try connecting again.');
   }
 
-  // If cookieNonce is present, enforce strict timing-safe equality check.
-  // In development over localhost (port 5173 to 5000), modern browsers frequently drop cross-port cookies
-  // on unencrypted HTTP top-level redirects. If cookieNonce is absent, the signed HMAC-SHA256 JWT ensures tamper-proof authenticity.
-  if (cookieNonce) {
+  // The proxy and provider callback may use different hosts. A cookie sent to
+  // the callback must match the nonce embedded in the signed state.
+  if (cookieNonce !== undefined) {
     const a = Buffer.from(payload.nonce || '');
     const b = Buffer.from(cookieNonce || '');
-    if (a.length > 0 && a.length === b.length && !crypto.timingSafeEqual(a, b)) {
+    if (a.length === 0 || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
       throw invalidConfig(appId, 'OAuth state mismatch. Please try connecting again.');
     }
   }
@@ -113,7 +86,7 @@ export const verifyState = (
 const requireEnv = (app: string, ...names: string[]): string[] =>
   names.map((n) => {
     const v = process.env[n]?.trim();
-    if (!v) throw invalidConfig(app, `${app} OAuth is not configured on the server (${n})`);
+    if (!v) throw invalidConfig(app, `${app} OAuth is not configured on the server`);
     return v;
   });
 

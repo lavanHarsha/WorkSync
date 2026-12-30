@@ -110,12 +110,20 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  const handleCopyWebhookKey = () => {
-    if (user?.webhookKey) {
-      navigator.clipboard.writeText(user.webhookKey);
-      setCopiedKey(true);
-      setTimeout(() => setCopiedKey(false), 2000);
+  const handleCopyWebhookKey = async () => {
+    if (!user?.webhookKey) return;
+    try {
+      await navigator.clipboard.writeText(user.webhookKey);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = user.webhookKey;
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
     }
+    setCopiedKey(true);
+    setTimeout(() => setCopiedKey(false), 2000);
   };
 
   const tabs = [
@@ -250,51 +258,63 @@ export const SettingsPage: React.FC = () => {
             </div>
           )}
 
+          {user?.demoExpiresAt && (
+            <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
+              Password changes are disabled for temporary sandbox workspaces.
+            </div>
+          )}
+
           <form onSubmit={handleChangePassword} className="space-y-4 max-w-md">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+              <label htmlFor="settings-current-password" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
                 Current Password
               </label>
               <input
+                id="settings-current-password"
                 type="password"
                 value={currentPassword}
+                disabled={Boolean(user?.demoExpiresAt)}
                 onChange={(e) => setCurrentPassword(e.target.value)}
                 required
-                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
+                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 disabled:bg-slate-50 disabled:cursor-not-allowed"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+              <label htmlFor="settings-new-password" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
                 New Password
               </label>
               <input
+                id="settings-new-password"
                 type="password"
                 value={newPassword}
+                disabled={Boolean(user?.demoExpiresAt)}
                 onChange={(e) => setNewPassword(e.target.value)}
                 required
                 placeholder="At least 6 characters"
-                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
+                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 disabled:bg-slate-50 disabled:cursor-not-allowed"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+              <label htmlFor="settings-confirm-password" className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
                 Confirm New Password
               </label>
               <input
+                id="settings-confirm-password"
                 type="password"
                 value={confirmNewPassword}
+                disabled={Boolean(user?.demoExpiresAt)}
                 onChange={(e) => setConfirmNewPassword(e.target.value)}
                 required
-                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500"
+                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 disabled:bg-slate-50 disabled:cursor-not-allowed"
               />
             </div>
 
             <button
               type="submit"
-              disabled={securitySaving}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md transition-all active:scale-95 disabled:opacity-70"
+              disabled={securitySaving || Boolean(user?.demoExpiresAt)}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-md transition-all active:scale-95 disabled:opacity-70 disabled:cursor-not-allowed"
             >
               {securitySaving ? <Loader2 size={14} className="animate-spin" /> : <Lock size={14} />}
               <span>{securitySaving ? 'Updating...' : 'Change Password'}</span>
@@ -312,8 +332,18 @@ export const SettingsPage: React.FC = () => {
           </div>
 
           {prefMsg && (
-            <div className="p-3.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs flex items-center gap-2">
-              <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+            <div
+              className={`p-3.5 rounded-xl text-xs flex items-center gap-2 ${
+                prefMsg.type === 'success'
+                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                  : 'bg-rose-50 text-rose-800 border border-rose-200'
+              }`}
+            >
+              {prefMsg.type === 'success' ? (
+                <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+              ) : (
+                <AlertCircle size={16} className="text-rose-600 shrink-0" />
+              )}
               <span>{prefMsg.text}</span>
             </div>
           )}
@@ -326,6 +356,9 @@ export const SettingsPage: React.FC = () => {
               </div>
               <button
                 type="button"
+                role="switch"
+                aria-checked={emailNotifs}
+                aria-label="Email Notifications"
                 onClick={() => setEmailNotifs(!emailNotifs)}
                 className={`w-12 h-6 flex items-center rounded-full p-1 duration-300 ${
                   emailNotifs ? 'bg-brand-600 justify-end' : 'bg-slate-300 justify-start'
@@ -342,6 +375,9 @@ export const SettingsPage: React.FC = () => {
               </div>
               <button
                 type="button"
+                role="switch"
+                aria-checked={wfNotifs}
+                aria-label="Workflow Error Alerts"
                 onClick={() => setWfNotifs(!wfNotifs)}
                 className={`w-12 h-6 flex items-center rounded-full p-1 duration-300 ${
                   wfNotifs ? 'bg-brand-600 justify-end' : 'bg-slate-300 justify-start'
@@ -358,6 +394,9 @@ export const SettingsPage: React.FC = () => {
               </div>
               <button
                 type="button"
+                role="switch"
+                aria-checked={autoRetry}
+                aria-label="Auto-Retry Failed Tasks"
                 onClick={() => setAutoRetry(!autoRetry)}
                 className={`w-12 h-6 flex items-center rounded-full p-1 duration-300 ${
                   autoRetry ? 'bg-brand-600 justify-end' : 'bg-slate-300 justify-start'
@@ -386,7 +425,7 @@ export const SettingsPage: React.FC = () => {
           <div>
             <h3 className="text-base font-bold text-slate-900">WorkSync API & Inbound Webhooks</h3>
             <p className="text-xs text-slate-500">
-              Use your personal key to authenticate programmatic requests to WorkSync
+              Each webhook workflow generates its own signing secret (<code className="font-mono">whsec_...</code>) for authenticating inbound requests.
             </p>
           </div>
 
@@ -422,6 +461,7 @@ export const SettingsPage: React.FC = () => {
               <pre className="p-4 bg-slate-950 text-emerald-400 text-xs rounded-xl overflow-x-auto font-mono">
 {`curl -X POST "${api.getWebhookUrl('YOUR_WEBHOOK_ID')}" \\
   -H "Content-Type: application/json" \\
+  -H "X-WorkSync-Secret: YOUR_WORKFLOW_SECRET" \\
   -d '{
     "event": "customer.signup",
     "customer": { "name": "Alex", "email": "alex@company.com" }
@@ -440,9 +480,9 @@ export const SettingsPage: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={() => {
-            logout();
-            navigate('/login');
+          onClick={async () => {
+            await logout();
+            navigate('/login', { replace: true });
           }}
           className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-rose-50 text-rose-700 hover:bg-rose-100 text-xs font-semibold border border-rose-200 transition-colors"
         >

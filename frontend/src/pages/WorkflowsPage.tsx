@@ -5,6 +5,7 @@ import { IWorkflow } from '../types';
 import { AppIcon } from '../components/AppIcon';
 import { StatusBadge } from '../components/StatusBadge';
 import { ExecutionTestModal } from '../components/ExecutionTestModal';
+import { formatAppName, formatEventLabel } from '../utils/formatters';
 import {
   Plus,
   Search,
@@ -27,6 +28,7 @@ export const WorkflowsPage: React.FC = () => {
 
   const [workflows, setWorkflows] = useState<IWorkflow[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [activeFilter, setActiveFilter] = useState<'all' | 'active' | 'inactive' | 'failed' | 'recent'>('all');
 
@@ -41,6 +43,7 @@ export const WorkflowsPage: React.FC = () => {
   const fetchWorkflows = async () => {
     try {
       setIsLoading(true);
+      setErrorMessage(null);
       const params: any = {};
       if (activeFilter === 'active') params.status = 'active';
       if (activeFilter === 'inactive') params.status = 'inactive';
@@ -51,7 +54,8 @@ export const WorkflowsPage: React.FC = () => {
       if (data.success) {
         setWorkflows(data.workflows);
       }
-    } catch (err) {
+    } catch (err: any) {
+      setErrorMessage(err.message || 'Failed to load workflows');
       console.error('Failed to load workflows:', err);
     } finally {
       setIsLoading(false);
@@ -155,7 +159,7 @@ export const WorkflowsPage: React.FC = () => {
           className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-brand-600 to-indigo-600 hover:from-brand-700 hover:to-indigo-700 text-white font-bold text-sm shadow-md shadow-brand-500/25 transition-all hover:scale-102 active:scale-98"
         >
           <Plus size={18} />
-          <span>+ Create Workflow</span>
+          <span>Create Workflow</span>
         </Link>
       </div>
 
@@ -182,6 +186,8 @@ export const WorkflowsPage: React.FC = () => {
         <form onSubmit={handleSearchSubmit} className="relative w-full md:w-72">
           <input
             type="text"
+            id="workflow-search"
+            aria-label="Search workflows"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="Search workflows..."
@@ -190,6 +196,18 @@ export const WorkflowsPage: React.FC = () => {
           <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
         </form>
       </div>
+
+      {errorMessage && (
+        <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <AlertCircle size={16} className="text-rose-600 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+          <button type="button" onClick={fetchWorkflows} className="font-bold underline hover:text-rose-900">
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* Workflows List / Grid */}
       {isLoading ? (
@@ -248,8 +266,8 @@ export const WorkflowsPage: React.FC = () => {
                     <div className="flex items-center gap-3 text-xs bg-slate-50 p-2.5 rounded-xl border border-slate-100 w-fit">
                       <div className="flex items-center gap-2">
                         <AppIcon app={wf.trigger.app} size="sm" />
-                        <span className="font-semibold text-slate-700 capitalize">
-                          {wf.trigger.app} ({wf.trigger.event})
+                        <span className="font-semibold text-slate-700">
+                          {formatAppName(wf.trigger.app)} ({formatEventLabel(wf.trigger.event)})
                         </span>
                       </div>
 
@@ -257,8 +275,8 @@ export const WorkflowsPage: React.FC = () => {
 
                       <div className="flex items-center gap-2">
                         <AppIcon app={wf.action.app} size="sm" />
-                        <span className="font-semibold text-slate-700 capitalize">
-                          {wf.action.app} ({wf.action.action})
+                        <span className="font-semibold text-slate-700">
+                          {formatAppName(wf.action.app)} ({formatEventLabel(wf.action.action)})
                         </span>
                       </div>
                     </div>

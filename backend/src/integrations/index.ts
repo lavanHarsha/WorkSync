@@ -12,6 +12,8 @@ import { sendTelegramMessage } from './telegram';
 import { createAirtableRecord } from './airtable';
 import { sendTwilioSms } from './twilio';
 import { createStripeCustomer } from './stripe';
+import { createLinearIssue } from './linear';
+import { createTodoistTask } from './todoist';
 import { normalizeActionId } from './actionId';
 
 export * from './errors';
@@ -21,7 +23,7 @@ export interface IntegrationResult {
   data: Record<string, any>;
 }
 
-type Handler = (userId: string, params: Record<string, any>) => Promise<IntegrationResult>;
+type Handler = (userId: string, params: Record<string, any>, runId?: string) => Promise<IntegrationResult>;
 
 // app -> action id (from APP_CATALOG) -> implementation
 const HANDLERS: Record<string, Record<string, Handler>> = {
@@ -42,9 +44,13 @@ const HANDLERS: Record<string, Record<string, Handler>> = {
   airtable: { create_record: createAirtableRecord },
   twilio: { send_sms: sendTwilioSms },
   stripe: { create_customer: createStripeCustomer },
+  linear: { create_issue: createLinearIssue },
+  todoist: { create_task: createTodoistTask },
 };
 
-export const hasRealIntegration = (app: string): boolean => app in HANDLERS;
+export const hasRealIntegration = (app: string): boolean => Object.hasOwn(HANDLERS, app);
+export const hasIntegrationAction = (app: string, action: string): boolean =>
+  hasRealIntegration(app) && Object.hasOwn(HANDLERS[app], normalizeActionId(action));
 
 /**
  * Runs a real integration action. Throws IntegrationError on any failure
@@ -54,14 +60,14 @@ export const executeIntegrationAction = async (
   app: string,
   action: string,
   userId: string,
-  params: Record<string, any>
+  params: Record<string, any>,
+  runId?: string,
 ): Promise<IntegrationResult> => {
-  const handler = HANDLERS[app]?.[normalizeActionId(action)];
-  if (!handler) {
+  if (!hasIntegrationAction(app, action)) {
     throw invalidConfig(app, `Action "${action}" is not supported for ${app}`);
   }
   try {
-    return await handler(userId, params || {});
+    return await HANDLERS[app][normalizeActionId(action)](userId, params || {}, runId);
   } catch (err: any) {
     if (err instanceof IntegrationError) throw err;
     // Unexpected programming error: surface without leaking params, and don't retry

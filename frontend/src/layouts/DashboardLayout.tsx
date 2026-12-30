@@ -23,9 +23,16 @@ export const DashboardLayout: React.FC = () => {
   const location = useLocation();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const handleLogout = () => {
-    logout();
-    navigate('/login');
+  const handleLogout = async () => {
+    await logout();
+    navigate('/login', { replace: true });
+  };
+
+  const formatBreadcrumb = (pathname: string) => {
+    if (/^\/workflows\/[^/]+\/edit$/.test(pathname)) return 'Workflows / Edit';
+    const parts = pathname.split('/').filter(Boolean);
+    if (parts.length === 0) return 'Dashboard';
+    return parts.map((p) => p.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())).join(' / ');
   };
 
   const navItems = [
@@ -48,6 +55,10 @@ export const DashboardLayout: React.FC = () => {
           <span className="font-bold text-lg text-slate-900 tracking-tight">WorkSync</span>
         </div>
         <button
+          type="button"
+          aria-label={mobileMenuOpen ? 'Close navigation' : 'Open navigation'}
+          aria-expanded={mobileMenuOpen}
+          aria-controls="dashboard-navigation"
           onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
           className="p-2 text-slate-600 rounded-lg hover:bg-slate-100"
         >
@@ -65,6 +76,7 @@ export const DashboardLayout: React.FC = () => {
 
       {/* Main Sidebar */}
       <aside
+        id="dashboard-navigation"
         className={`fixed md:sticky top-0 left-0 h-screen w-64 bg-white border-r border-slate-200/80 flex flex-col z-50 transition-transform duration-300 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
         }`}
@@ -82,7 +94,7 @@ export const DashboardLayout: React.FC = () => {
                   v2.0
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400 font-medium">Automation Platform</p>
+              <p className="text-[11px] text-slate-600 font-medium">Automation Platform</p>
             </div>
           </NavLink>
         </div>
@@ -164,8 +176,8 @@ export const DashboardLayout: React.FC = () => {
         {/* Top Navbar */}
         <header className="h-16 bg-white border-b border-slate-200/80 px-6 hidden md:flex items-center justify-between sticky top-0 z-20">
           <div className="flex items-center gap-4 text-sm text-slate-500">
-            <span className="font-semibold text-slate-800 capitalize">
-              {location.pathname.replace('/', '').replace('-', ' ') || 'Dashboard'}
+            <span className="font-semibold text-slate-800">
+              {formatBreadcrumb(location.pathname)}
             </span>
           </div>
 

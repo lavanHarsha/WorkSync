@@ -17,6 +17,7 @@ export const getDashboardStats = async (req: AuthRequest, res: Response, next: N
     const totalExecutions = await Execution.countDocuments(visible);
     const successfulExecutions = await Execution.countDocuments({ ...visible, status: { $in: ['success', 'succeeded'] } });
     const failedExecutions = await Execution.countDocuments({ ...visible, status: 'failed' });
+    const skippedExecutions = await Execution.countDocuments({ ...visible, status: 'skipped' });
 
     // Recent workflows
     const recentWorkflows = await Workflow.find({ userId })
@@ -41,13 +42,13 @@ export const getDashboardStats = async (req: AuthRequest, res: Response, next: N
     }).select('startedAt status');
 
     // Group by day format 'YYYY-MM-DD'
-    const daysMap: Record<string, { date: string; day: string; success: number; failed: number; total: number }> = {};
+    const daysMap: Record<string, { date: string; day: string; success: number; failed: number; skipped: number; total: number }> = {};
     for (let i = 0; i < 7; i++) {
       const d = new Date();
       d.setDate(d.getDate() - (6 - i));
       const key = d.toISOString().split('T')[0];
       const dayName = d.toLocaleDateString('en-US', { weekday: 'short' });
-      daysMap[key] = { date: key, day: dayName, success: 0, failed: 0, total: 0 };
+      daysMap[key] = { date: key, day: dayName, success: 0, failed: 0, skipped: 0, total: 0 };
     }
 
     executionsLast7Days.forEach((exec) => {
@@ -55,7 +56,8 @@ export const getDashboardStats = async (req: AuthRequest, res: Response, next: N
       if (daysMap[key]) {
         daysMap[key].total += 1;
         if (exec.status === 'success' || exec.status === 'succeeded') daysMap[key].success += 1;
-        if (exec.status === 'failed') daysMap[key].failed += 1;
+        else if (exec.status === 'failed') daysMap[key].failed += 1;
+        else if (exec.status === 'skipped') daysMap[key].skipped += 1;
       }
     });
 
@@ -64,7 +66,7 @@ export const getDashboardStats = async (req: AuthRequest, res: Response, next: N
     // Success rate percentage
     const successRate = totalExecutions > 0 
       ? Math.round((successfulExecutions / totalExecutions) * 100) 
-      : 100;
+      : 0;
 
     res.status(200).json({
       success: true,
@@ -75,6 +77,7 @@ export const getDashboardStats = async (req: AuthRequest, res: Response, next: N
         totalExecutions,
         successfulExecutions,
         failedExecutions,
+        skippedExecutions,
         successRate,
       },
       recentWorkflows,

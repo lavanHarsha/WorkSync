@@ -1,6 +1,7 @@
 import { Job, UnrecoverableError, Worker } from 'bullmq';
 import { Execution, ExecutionAttempt } from '../models/Execution';
 import { Workflow } from '../models/Workflow';
+import type { RunState } from '../types';
 import { IntegrationError } from '../integrations/errors';
 import {
   createRedisConnection, EXECUTION_QUEUE_NAME, EXECUTION_QUEUE_PREFIX, ExecutionJobData,
@@ -11,6 +12,12 @@ import { ExecutionEngine, ExecutionOptions } from '../services/executionEngine';
 import { runTriggerPoll } from '../services/triggerPoller';
 import { decrypt } from '../utils/crypto';
 import logger from '../utils/logger';
+
+class RetryableActionFailure extends Error {
+  constructor(message: string | undefined, readonly delayMs: number) {
+    super(message);
+  }
+}
 
 async function executeRun(runId: string) {
   const run = await Execution.findById(runId).select('+dispatchInput');
@@ -34,7 +41,8 @@ async function executeRun(runId: string) {
   }
 
   const workflow = await Workflow.findOne({ _id: run.workflowId, userId: run.userId, enabled: true, sandbox: { $ne: true } });
-  const ready = { _id: runId, status: { $in: ['pending', 'queued', 'retrying'] }, attemptCount: run.attemptCount };
+  const claimable: RunState[] = ['pending', 'queued', 'retrying'];
+  const ready = { _id: runId, status: { $in: claimable }, attemptCount: run.attemptCount };
   const startedAt = new Date();
   if (!workflow) {
     await Execution.updateOne(ready, {
@@ -54,7 +62,7 @@ async function executeRun(runId: string) {
   });
   if (!claim.modifiedCount) return { runId };
 
-  const active = { _id: runId, status: 'running', attemptCount: number, 'attempts.number': number };
+  const active = { _id: runId, status: 'running' as const, attemptCount: number, 'attempts.number': number };
   let result;
   try {
     const input: ExecutionOptions = run.dispatchInput ? JSON.parse(decrypt(run.dispatchInput)) : {};
@@ -74,7 +82,7 @@ async function executeRun(runId: string) {
   const integrationError = actionError instanceof IntegrationError ? actionError : undefined;
   const retryable = integrationError?.retryable === true;
   const retrying = retryable && number < RUN_ATTEMPTS;
-  const retryDelayMs = retrying ? runBackoff(number) : undefined;
+  const retryDelayMs = retrying ? Math.max(runBackoff(number), integrationError?.retryAfterMs ?? 0) : undefined;
   const finishedAttempt: ExecutionAttempt = {
     ...attempt, status, completedAt, duration, logs, error,
     errorCode: integrationError?.code, statusCode: integrationError?.statusCode, retryDelayMs,
@@ -103,7 +111,7 @@ async function executeRun(runId: string) {
     }).catch(() => logger.warn({ runId }, 'Could not update workflow execution counters'));
   }
 
-  if (retrying) throw new Error(error);
+  if (retryDelayMs !== undefined) throw new RetryableActionFailure(error, retryDelayMs);
   if (status === 'failed') throw new UnrecoverableError(error || 'Action failed');
   return { runId, status };
 }
@@ -139,7 +147,9 @@ export function createExecutionWorker() {
     drainDelay: 30,
     stalledInterval: 60_000,
     settings: {
-      backoffStrategy: (attemptsMade, _type, _error, job) => runBackoff(attemptsMade + (job?.data.attemptOffset ?? 0)),
+      backoffStrategy: (attemptsMade, _type, error, job) => error instanceof RetryableActionFailure
+        ? error.delayMs
+        : runBackoff(attemptsMade + (job?.data.attemptOffset ?? 0)),
     },
   });
   worker.on('closed', () => connection.disconnect());

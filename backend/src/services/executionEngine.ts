@@ -1,7 +1,7 @@
 import { IWorkflow, Workflow } from '../models/Workflow';
 import { Execution, IExecution } from '../models/Execution';
 import { IExecutionStepLog } from '../types';
-import { executeIntegrationAction, hasRealIntegration } from '../integrations';
+import { executeIntegrationAction } from '../integrations';
 import { redactText, traceDiff, tracePayload } from '../utils/traceRedaction';
 
 export interface ExecutionOptions {
@@ -38,6 +38,7 @@ export class ExecutionEngine {
           snippet: 'Hey team, here is the updated project status for this week. Everything is on track.',
           body: 'Hello,\n\nAll critical milestones for Sprint 24 have been accomplished. Let us know if you need any adjustments.\n\nBest,\nAlex',
           receivedAt: now,
+          date: now,
           threadId: 'th_' + Math.random().toString(36).substring(2, 9),
         };
 
@@ -177,22 +178,30 @@ export class ExecutionEngine {
   }
 
   /**
-   * Helper to replace template variables such as {{trigger.subject}} or {{trigger.sender}}
+   * Helper to replace template variables such as {{trigger.subject}} or fallback chains
+   * such as {{trigger.subject || trigger.email}}.
    */
   public static interpolateVariables(template: any, data: Record<string, any>): any {
     if (typeof template === 'string') {
-      return template.replace(/\{\{\s*trigger\.([\w.]+)\s*\}\}/g, (_, key) => {
-        const parts = key.split('.');
-        let val: any = data;
-        for (const p of parts) {
-          if (val && typeof val === 'object' && p in val) {
-            val = val[p];
-          } else {
-            val = undefined;
-            break;
+      return template.replace(/\{\{\s*(trigger\.[\w.]+(?:\s*\|\|\s*trigger\.[\w.]+)*)\s*\}\}/g, (match, expr: string) => {
+        const candidates = expr.split('||').map((part) => part.trim());
+        for (const candidate of candidates) {
+          const key = candidate.replace(/^trigger\./, '');
+          const parts = key.split('.');
+          let val: any = data;
+          for (const p of parts) {
+            if (val && typeof val === 'object' && p in val) {
+              val = val[p];
+            } else {
+              val = undefined;
+              break;
+            }
+          }
+          if (val !== undefined && val !== null && val !== '') {
+            return String(val);
           }
         }
-        return val !== undefined ? String(val) : `{{trigger.${key}}}`;
+        return match;
       });
     }
 
@@ -279,46 +288,21 @@ export class ExecutionEngine {
   }
 
   /**
-   * Simulates the execution of the action with interpolated parameters
+   * Dispatch a live action with interpolated parameters.
    */
-  public static async executeActionMock(
+  public static async executeLiveAction(
     workflow: IWorkflow,
     interpolatedParams: Record<string, any>,
-    triggerData: Record<string, any>,
     runId?: string,
   ): Promise<{ success: boolean; data: Record<string, any>; message: string; error?: string }> {
     const { app, action } = workflow.action;
-    const now = new Date().toISOString();
-
-    if (hasRealIntegration(app)) {
-      // Real dispatch. Failures throw IntegrationError (see integrations/errors.ts) and are
-      // intentionally not swallowed here so retry/backoff logic can inspect `.retryable`.
-      const params: Record<string, any> = { ...interpolatedParams };
-      if (app === 'webhook' && runId) params.idempotencyKey = runId;
-      if (!params.message && ['slack', 'discord', 'teams', 'gmail'].includes(app)) {
-        params.message = `WorkSync trigger fired for ${workflow.name}`;
-      }
-      const result = await executeIntegrationAction(app, action, workflow.userId.toString(), params);
-      return { success: true, message: result.message, data: { ...result.data, deliveredAt: now } };
+    const params: Record<string, any> = { ...interpolatedParams };
+    if (app === 'webhook' && runId) params.idempotencyKey = runId;
+    if (!params.message && ['slack', 'discord', 'teams', 'gmail'].includes(app)) {
+      params.message = `WorkSync trigger fired for ${workflow.name}`;
     }
-
-    // Apps without a real integration yet keep the simulated behaviour
-    await new Promise((resolve) => setTimeout(resolve, 150));
-
-    switch (app) {
-
-      default:
-        return {
-          success: true,
-          message: `Action executed successfully for ${app}`,
-          data: {
-            executedAt: now,
-            app,
-            action,
-            parameters: interpolatedParams,
-          },
-        };
-    }
+    const result = await executeIntegrationAction(app, action, workflow.userId.toString(), params, runId);
+    return { success: true, message: result.message, data: { ...result.data, completedAt: new Date().toISOString() } };
   }
 
   /**
@@ -422,7 +406,7 @@ export class ExecutionEngine {
       traceInput = this.interpolateVariables(tracePayload(workflow.action.parameters), tracePayload(triggerData));
       actionResult = mode === 'simulation'
         ? { success: true, message: 'Action simulated', data: { simulated: true, app: workflow.action.app, action: workflow.action.action } }
-        : await this.executeActionMock(workflow, interpolatedParams, triggerData, options.runId);
+        : await this.executeLiveAction(workflow, interpolatedParams, options.runId);
       if (!actionResult.success) throw new Error(actionResult.message);
 
       logs.push({

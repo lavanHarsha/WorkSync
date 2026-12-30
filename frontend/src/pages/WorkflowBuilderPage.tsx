@@ -4,6 +4,9 @@ import { api } from '../services/api';
 import { IWorkflow, TriggerApp, ActionApp } from '../types';
 import { AppIcon } from '../components/AppIcon';
 import { ExecutionTestModal } from '../components/ExecutionTestModal';
+import { ConnectorDestinationField } from '../components/ConnectorDestinationField';
+import { useAuth } from '../context/AuthContext';
+import { formatAppName } from '../utils/formatters';
 import {
   ArrowLeft,
   ArrowRight,
@@ -28,8 +31,12 @@ import {
   Shield,
 } from 'lucide-react';
 
+const actionId = (label: string) => label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+const simulatedTriggers = new Set<TriggerApp>(['slack', 'discord', 'stripe']);
+
 export const WorkflowBuilderPage: React.FC = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const { id } = useParams<{ id: string }>();
   const isEditing = Boolean(id);
 
@@ -48,7 +55,7 @@ export const WorkflowBuilderPage: React.FC = () => {
   const [selectedTriggerApp, setSelectedTriggerApp] = useState<TriggerApp>('gmail');
   const [selectedTriggerEvent, setSelectedTriggerEvent] = useState('New Email');
   const [triggerParams, setTriggerParams] = useState<Record<string, any>>({
-    emailAddress: 'notifications@worksync.io',
+    emailAddress: '',
     subjectFilter: '',
   });
   const [webhookUrl, setWebhookUrl] = useState('');
@@ -64,7 +71,7 @@ export const WorkflowBuilderPage: React.FC = () => {
 
   // Action State
   const [selectedActionApp, setSelectedActionApp] = useState<ActionApp>('slack');
-  const [selectedActionType, setSelectedActionType] = useState('Send Message');
+  const [selectedActionType, setSelectedActionType] = useState('send_message');
   const [actionParams, setActionParams] = useState<Record<string, any>>({
     channel: '#general',
     message: 'WorkSync Alert: New email from {{trigger.sender}} regarding "{{trigger.subject}}"',
@@ -73,15 +80,37 @@ export const WorkflowBuilderPage: React.FC = () => {
   // Saved Workflow & Test Modal
   const [savedWorkflow, setSavedWorkflow] = useState<IWorkflow | null>(null);
   const [testModalOpen, setTestModalOpen] = useState(false);
+  const [lastFocusedField, setLastFocusedField] = useState<string | null>(null);
 
-  // Load existing workflow if editing
+  const resetBuilderState = () => {
+    setCurrentStep(1);
+    setSaveSuccess(false);
+    setError(null);
+    setSavedWorkflow(null);
+    setName('New Automated Flow');
+    setDescription('');
+    setEnabled(true);
+    setSelectedTriggerApp('gmail');
+    setSelectedTriggerEvent('New Email');
+    setTriggerParams({ emailAddress: '', subjectFilter: '' });
+    setWebhookSecret('');
+    setConditions([]);
+    setSelectedActionApp('slack');
+    setSelectedActionType('send_message');
+    setActionParams({
+      channel: '#general',
+      message: 'WorkSync Alert: New email from {{trigger.sender}} regarding "{{trigger.subject}}"',
+    });
+    const generatedWhId = 'wh_' + Math.random().toString(36).substring(2, 12);
+    setWebhookUrl(api.getWebhookUrl(generatedWhId));
+  };
+
+  // Load existing workflow if editing, or reset state when creating a new one
   useEffect(() => {
     if (id) {
       loadWorkflow(id);
     } else {
-      // Default webhook generator id
-      const generatedWhId = 'wh_' + Math.random().toString(36).substring(2, 12);
-      setWebhookUrl(api.getWebhookUrl(generatedWhId));
+      resetBuilderState();
     }
   }, [id]);
 
@@ -108,7 +137,7 @@ export const WorkflowBuilderPage: React.FC = () => {
         }
 
         setSelectedActionApp(wf.action.app);
-        setSelectedActionType(wf.action.action);
+        setSelectedActionType(actionId(wf.action.action));
         setActionParams(wf.action.parameters || {});
 
         if (wf.conditions) {
@@ -133,13 +162,13 @@ export const WorkflowBuilderPage: React.FC = () => {
       id: 'gmail',
       name: 'Gmail',
       description: 'Trigger when new emails or attachments arrive',
-      events: ['New Email', 'New Attachment', 'Email Starred'],
+      events: ['New Email', 'New Attachment'],
     },
     {
       id: 'google_sheets',
       name: 'Google Sheets',
-      description: 'Trigger on new or updated rows in spreadsheets',
-      events: ['New Spreadsheet Row', 'Updated Row'],
+      description: 'Trigger on appended rows in spreadsheets',
+      events: ['New Spreadsheet Row'],
     },
     {
       id: 'google_forms',
@@ -150,7 +179,7 @@ export const WorkflowBuilderPage: React.FC = () => {
     {
       id: 'slack',
       name: 'Slack',
-      description: 'Trigger on public channel messages or mentions',
+      description: 'Simulate a public channel message or mention',
       events: ['New Channel Message', 'New Mention'],
     },
     {
@@ -174,13 +203,13 @@ export const WorkflowBuilderPage: React.FC = () => {
     {
       id: 'discord',
       name: 'Discord',
-      description: 'Trigger on community server chat messages',
+      description: 'Simulate a channel message',
       events: ['New Channel Message'],
     },
     {
       id: 'github',
       name: 'GitHub',
-      description: 'Trigger on repository issues, PRs, or releases',
+      description: 'Poll newly opened repository issues and pull requests',
       events: ['New Issue Opened', 'Pull Request Created'],
     },
     {
@@ -192,7 +221,7 @@ export const WorkflowBuilderPage: React.FC = () => {
     {
       id: 'stripe',
       name: 'Stripe',
-      description: 'Trigger on successful payments or new customer registrations',
+      description: 'Simulate payment or customer events',
       events: ['Payment Succeeded', 'New Customer'],
     },
   ];
@@ -207,20 +236,20 @@ export const WorkflowBuilderPage: React.FC = () => {
     {
       id: 'slack',
       name: 'Slack',
-      description: 'Send formatted alerts, channel messages, or DMs',
-      actions: ['Send Message', 'Send Direct Message'],
+      description: 'Post a message to the channel configured by your Slack webhook',
+      actions: ['Send Message'],
     },
     {
       id: 'gmail',
       name: 'Gmail',
       description: 'Send automated emails with dynamic variables',
-      actions: ['Send Email', 'Create Draft'],
+      actions: ['Send Email'],
     },
     {
       id: 'google_sheets',
       name: 'Google Sheets',
-      description: 'Append or update rows in Google Sheets',
-      actions: ['Add Row', 'Update Row'],
+      description: 'Append a row in Google Sheets',
+      actions: ['Add Row'],
     },
     {
       id: 'discord',
@@ -261,13 +290,13 @@ export const WorkflowBuilderPage: React.FC = () => {
     {
       id: 'stripe',
       name: 'Stripe',
-      description: 'Create customer accounts and billing records in Stripe',
+      description: 'Create a Stripe customer',
       actions: ['Create Customer'],
     },
     {
       id: 'github',
       name: 'GitHub',
-      description: 'Create issues, pull requests, or log repository updates',
+      description: 'Create an issue in a repository',
       actions: ['Create Issue'],
     },
     {
@@ -282,11 +311,20 @@ export const WorkflowBuilderPage: React.FC = () => {
       description: 'Dispatch custom HTTP POST/GET requests to external APIs',
       actions: ['Send Request'],
     },
+    {
+      id: 'linear', name: 'Linear', description: 'Create an issue in a connected team', actions: ['Create Issue'],
+    },
+    {
+      id: 'todoist', name: 'Todoist', description: 'Create a task in your Inbox or a connected project', actions: ['Create Task'],
+    },
   ];
+  const currentActions = actionAppOptions.find(app => app.id === selectedActionApp)?.actions ?? [];
+  const currentActionLabel = currentActions.find(option => actionId(option) === selectedActionType) ?? selectedActionType;
 
   // Switch trigger app and update defaults
   const handleSelectTriggerApp = (appId: TriggerApp) => {
     setSelectedTriggerApp(appId);
+    if (simulatedTriggers.has(appId)) setEnabled(false);
     const appDef = triggerAppOptions.find((a) => a.id === appId);
     if (appDef && appDef.events.length > 0) {
       setSelectedTriggerEvent(appDef.events[0]);
@@ -294,14 +332,14 @@ export const WorkflowBuilderPage: React.FC = () => {
 
     // Set sensible default parameters
     if (appId === 'gmail') {
-      setTriggerParams({ emailAddress: 'notifications@worksync.io', subjectFilter: '' });
+      setTriggerParams({ emailAddress: '', subjectFilter: '' });
     } else if (appId === 'google_sheets') {
       setTriggerParams({ spreadsheetId: '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms', sheetName: 'Sheet1' });
     } else if (appId === 'google_forms') {
       setTriggerParams({ formId: 'form_feedback_q3' });
     } else if (appId === 'webhook') {
       const whId = 'wh_' + Math.random().toString(36).substring(2, 12);
-      setTriggerParams({ eventName: 'checkout.completed', webhookId: whId });
+      setTriggerParams({ eventName: 'lead.created', webhookId: whId });
       setWebhookUrl(api.getWebhookUrl(whId));
     } else if (appId === 'schedule') {
       setTriggerParams({ frequency: 'every_hour' });
@@ -309,6 +347,8 @@ export const WorkflowBuilderPage: React.FC = () => {
       setTriggerParams({ baseId: 'app_crm_workspace', tableName: 'Leads' });
     } else if (appId === 'stripe') {
       setTriggerParams({ minAmount: 0, currency: 'usd' });
+    } else {
+      setTriggerParams({});
     }
   };
 
@@ -317,7 +357,7 @@ export const WorkflowBuilderPage: React.FC = () => {
     setSelectedActionApp(appId);
     const appDef = actionAppOptions.find((a) => a.id === appId);
     if (appDef && appDef.actions.length > 0) {
-      setSelectedActionType(appDef.actions[0]);
+      setSelectedActionType(actionId(appDef.actions[0]));
     }
 
     // Set sensible default parameters
@@ -392,14 +432,30 @@ export const WorkflowBuilderPage: React.FC = () => {
         databaseId: 'Tasks & Automation DB',
         title: 'WorkSync: {{trigger.subject}}',
       });
+    } else if (appId === 'linear') {
+      setActionParams({ title: 'WorkSync follow-up', teamId: '', description: '' });
+    } else if (appId === 'todoist') {
+      setActionParams({ content: 'WorkSync follow-up', projectId: '', description: '' });
     }
   };
 
-  // Helper to insert dynamic variable tag into message field
+  // Helper to insert dynamic variable tag into the last focused action field (or sensible default)
+  const defaultVariableField = (): string => {
+    if (selectedActionApp === 'linear' || selectedActionApp === 'todoist') return 'description';
+    if (selectedActionApp === 'openai') return 'prompt';
+    if (selectedActionApp === 'google_sheets') return 'columns';
+    if (selectedActionApp === 'github' || selectedActionApp === 'webhook') return 'body';
+    if (selectedActionApp === 'airtable') return 'Notes';
+    if (selectedActionApp === 'notion') return 'title';
+    if (selectedActionApp === 'stripe') return 'description';
+    return 'message';
+  };
+
   const insertVariableTag = (tag: string) => {
+    const field = lastFocusedField || defaultVariableField();
     setActionParams((prev) => ({
       ...prev,
-      message: (prev.message || '') + ` {{trigger.${tag}}}`,
+      [field]: (prev[field] || '') + ` {{trigger.${tag}}}`,
     }));
   };
 
@@ -454,6 +510,16 @@ export const WorkflowBuilderPage: React.FC = () => {
       setCurrentStep(1);
       return;
     }
+    if (selectedActionApp === 'linear' && (!actionParams.teamId?.trim() || !actionParams.title?.trim())) {
+      setError('Enter a Linear team ID and issue title.');
+      setCurrentStep(5);
+      return;
+    }
+    if (selectedActionApp === 'todoist' && !actionParams.content?.trim()) {
+      setError('Enter Todoist task content.');
+      setCurrentStep(5);
+      return;
+    }
 
     setIsSaving(true);
     setError(null);
@@ -472,14 +538,15 @@ export const WorkflowBuilderPage: React.FC = () => {
         action: selectedActionType,
         parameters: actionParams,
       },
-      conditions: conditions.filter((c) => c.field && c.value),
-      enabled,
+      conditions: conditions.filter((c) => c.field && (c.value || c.operator === 'exists')),
+      enabled: simulatedTriggers.has(selectedTriggerApp) ? false : enabled,
     };
 
     try {
       let result;
-      if (isEditing && id) {
-        result = await api.updateWorkflow(id, payload);
+      const existingId = id || savedWorkflow?._id;
+      if (existingId) {
+        result = await api.updateWorkflow(existingId, payload);
       } else {
         result = await api.createWorkflow(payload);
       }
@@ -524,6 +591,7 @@ export const WorkflowBuilderPage: React.FC = () => {
         <div className="flex items-center gap-4">
           <Link
             to="/workflows"
+            aria-label="Back to workflows"
             className="p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-100 transition-colors"
           >
             <ArrowLeft size={18} />
@@ -574,7 +642,7 @@ export const WorkflowBuilderPage: React.FC = () => {
         <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center justify-between">
           <div className="flex items-center gap-2">
             <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
-            <span className="font-semibold">Workflow successfully saved to MongoDB!</span>
+            <span className="font-semibold">Workflow saved successfully!</span>
           </div>
           <button
             onClick={() => setTestModalOpen(true)}
@@ -620,8 +688,8 @@ export const WorkflowBuilderPage: React.FC = () => {
             <div className="flex items-center gap-3">
               <AppIcon app={selectedTriggerApp} size="md" />
               <div className="truncate">
-                <h4 className="font-bold text-slate-900 text-sm capitalize truncate">
-                  {selectedTriggerApp.replace('_', ' ')}
+                <h4 className="font-bold text-slate-900 text-sm truncate">
+                  {formatAppName(selectedTriggerApp)}
                 </h4>
                 <p className="text-xs text-slate-500 truncate">{selectedTriggerEvent}</p>
               </div>
@@ -648,7 +716,7 @@ export const WorkflowBuilderPage: React.FC = () => {
                 2. CONDITIONS
               </span>
               <span className="text-[11px] text-slate-400 group-hover:text-purple-600 font-medium">
-                {conditions.length > 0 ? `${conditions.length} rule` : 'None'}
+                {conditions.length > 0 ? `${conditions.length} ${conditions.length === 1 ? 'rule' : 'rules'}` : 'None'}
               </span>
             </div>
             <div className="flex items-center gap-2.5">
@@ -686,10 +754,10 @@ export const WorkflowBuilderPage: React.FC = () => {
             <div className="flex items-center gap-3">
               <AppIcon app={selectedActionApp} size="md" />
               <div className="truncate">
-                <h4 className="font-bold text-slate-900 text-sm capitalize truncate">
-                  {selectedActionApp.replace('_', ' ')}
+                <h4 className="font-bold text-slate-900 text-sm truncate">
+                  {formatAppName(selectedActionApp)}
                 </h4>
-                <p className="text-xs text-slate-500 truncate">{selectedActionType}</p>
+                <p className="text-xs text-slate-500 truncate">{currentActionLabel}</p>
               </div>
             </div>
           </div>
@@ -754,7 +822,10 @@ export const WorkflowBuilderPage: React.FC = () => {
                 <input
                   type="text"
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (error && e.target.value.trim()) setError(null);
+                  }}
                   placeholder="e.g. Email to Slack Notification"
                   className="w-full px-4 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-brand-500 text-sm font-semibold text-slate-900"
                 />
@@ -782,6 +853,9 @@ export const WorkflowBuilderPage: React.FC = () => {
                 </div>
                 <button
                   type="button"
+                  role="switch"
+                  aria-checked={enabled}
+                  aria-label="Workflow status"
                   onClick={() => setEnabled(!enabled)}
                   className={`w-12 h-6 flex items-center rounded-full p-1 duration-300 cursor-pointer ${
                     enabled ? 'bg-brand-600 justify-end' : 'bg-slate-300 justify-start'
@@ -845,8 +919,8 @@ export const WorkflowBuilderPage: React.FC = () => {
             <div>
               <div className="flex items-center gap-2 mb-1">
                 <AppIcon app={selectedTriggerApp} size="sm" />
-                <h3 className="text-lg font-bold text-slate-900 capitalize">
-                  Step 3 – Configure {selectedTriggerApp.replace('_', ' ')} Trigger
+                <h3 className="text-lg font-bold text-slate-900">
+                  Step 3 – Configure {formatAppName(selectedTriggerApp)} Trigger
                 </h3>
               </div>
               <p className="text-xs text-slate-500">
@@ -959,6 +1033,22 @@ export const WorkflowBuilderPage: React.FC = () => {
               </div>
             )}
 
+            {(selectedTriggerApp === 'github' || selectedTriggerApp === 'notion') && (
+              <label className="block space-y-2 text-xs font-semibold text-slate-700">
+                <span>{selectedTriggerApp === 'github' ? 'Repository (owner/name)' : 'Notion database ID'}</span>
+                <input
+                  value={selectedTriggerApp === 'github' ? triggerParams.repo || '' : triggerParams.databaseId || ''}
+                  onChange={event => setTriggerParams({ ...triggerParams, [selectedTriggerApp === 'github' ? 'repo' : 'databaseId']: event.target.value })}
+                  placeholder={selectedTriggerApp === 'github' ? 'owner/repository' : 'Enter the shared database ID'}
+                  className="w-full rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-normal"
+                />
+              </label>
+            )}
+
+            {simulatedTriggers.has(selectedTriggerApp) && (
+              <p className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600">This trigger is available in the test runner. Use a WorkSync webhook for authenticated inbound events.</p>
+            )}
+
             {selectedTriggerApp === 'webhook' && (
               <div className="space-y-4">
                 <div>
@@ -1051,7 +1141,7 @@ export const WorkflowBuilderPage: React.FC = () => {
                 >
                   <option value="every_15_mins">Every 15 Minutes</option>
                   <option value="every_hour">Every Hour</option>
-                  <option value="every_day">Once a Day (Midnight UTC)</option>
+                  <option value="every_day">Daily at 09:00 UTC</option>
                   <option value="every_week">Weekly (Mondays at 09:00 UTC)</option>
                 </select>
               </div>
@@ -1149,6 +1239,7 @@ export const WorkflowBuilderPage: React.FC = () => {
                         className="flex-1 px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 text-xs font-mono"
                       />
                       <select
+                        aria-label="Condition operator"
                         value={cond.operator}
                         onChange={(e) => updateCondition(idx, 'operator', e.target.value)}
                         className="px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 text-xs font-medium"
@@ -1156,17 +1247,22 @@ export const WorkflowBuilderPage: React.FC = () => {
                         <option value="contains">contains</option>
                         <option value="equals">equals</option>
                         <option value="not_contains">does not contain</option>
+                        <option value="greater_than">greater than</option>
+                        <option value="less_than">less than</option>
                         <option value="exists">exists</option>
                       </select>
                       <input
                         type="text"
+                        aria-label="Condition value"
                         value={cond.value}
+                        disabled={cond.operator === 'exists'}
                         onChange={(e) => updateCondition(idx, 'value', e.target.value)}
-                        placeholder="match value"
-                        className="flex-1 px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 text-xs"
+                        placeholder={cond.operator === 'exists' ? 'not required' : 'match value'}
+                        className="flex-1 px-2.5 py-1.5 bg-white rounded-lg border border-slate-200 text-xs disabled:bg-slate-100 disabled:text-slate-400"
                       />
                       <button
                         type="button"
+                        aria-label={`Remove filter ${idx + 1}`}
                         onClick={() => removeCondition(idx)}
                         className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg"
                       >
@@ -1231,8 +1327,8 @@ export const WorkflowBuilderPage: React.FC = () => {
             <div>
               <div className="flex items-center gap-2 mb-1">
                 <AppIcon app={selectedActionApp} size="sm" />
-                <h3 className="text-lg font-bold text-slate-900 capitalize">
-                  Step 5 – Configure {selectedActionApp.replace('_', ' ')} Action
+                <h3 className="text-lg font-bold text-slate-900">
+                  Step 5 – Configure {formatAppName(selectedActionApp)} Action
                 </h3>
               </div>
               <p className="text-xs text-slate-500">
@@ -1250,10 +1346,10 @@ export const WorkflowBuilderPage: React.FC = () => {
                 onChange={(e) => setSelectedActionType(e.target.value)}
                 className="w-full px-4 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:ring-2 focus:ring-brand-500 text-sm font-medium text-slate-900"
               >
-                {actionAppOptions
-                  .find((a) => a.id === selectedActionApp)
-                  ?.actions.map((act, i) => (
-                    <option key={i} value={act}>
+                {!currentActions.some(option => actionId(option) === selectedActionType) &&
+                  <option value={selectedActionType} disabled>{selectedActionType} (unsupported)</option>}
+                {currentActions.map(act => (
+                    <option key={act} value={actionId(act)}>
                       {act}
                     </option>
                   ))}
@@ -1298,6 +1394,7 @@ export const WorkflowBuilderPage: React.FC = () => {
                   <input
                     type="text"
                     value={actionParams.channel || '#general'}
+                    onFocus={() => setLastFocusedField('channel')}
                     onChange={(e) => setActionParams({ ...actionParams, channel: e.target.value })}
                     placeholder="#general or #alerts"
                     className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-medium"
@@ -1311,6 +1408,7 @@ export const WorkflowBuilderPage: React.FC = () => {
                   <textarea
                     rows={4}
                     value={actionParams.message || ''}
+                    onFocus={() => setLastFocusedField('message')}
                     onChange={(e) => setActionParams({ ...actionParams, message: e.target.value })}
                     placeholder="New notification from {{trigger.sender}}: {{trigger.subject}}"
                     className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-mono"
@@ -1736,6 +1834,26 @@ export const WorkflowBuilderPage: React.FC = () => {
               </div>
             )}
 
+            {(selectedActionApp === 'linear' || selectedActionApp === 'todoist') && (
+              <div className="space-y-4">
+                <ConnectorDestinationField key={selectedActionApp} app={selectedActionApp} sandbox={Boolean(user?.demoExpiresAt)}
+                  value={selectedActionApp === 'linear' ? actionParams.teamId || '' : actionParams.projectId || ''}
+                  onChange={value => setActionParams(previous => ({ ...previous, [selectedActionApp === 'linear' ? 'teamId' : 'projectId']: value }))} />
+                <label className="block space-y-1 text-xs font-semibold text-slate-700">
+                  <span>{selectedActionApp === 'linear' ? 'Issue title' : 'Task content'}</span>
+                  <input value={selectedActionApp === 'linear' ? actionParams.title || '' : actionParams.content || ''}
+                    onChange={event => setActionParams({ ...actionParams, [selectedActionApp === 'linear' ? 'title' : 'content']: event.target.value })}
+                    className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm" />
+                </label>
+                <label className="block space-y-1 text-xs font-semibold text-slate-700">
+                  <span>Description (optional)</span>
+                  <textarea rows={4} value={actionParams.description || ''}
+                    onChange={event => setActionParams({ ...actionParams, description: event.target.value })}
+                    className="w-full rounded-xl border border-slate-200 px-4 py-2.5 text-sm" />
+                </label>
+              </div>
+            )}
+
             {selectedActionApp === 'webhook' && (
               <div className="space-y-4">
                 <div>
@@ -1803,7 +1921,7 @@ export const WorkflowBuilderPage: React.FC = () => {
                 <span className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
                   enabled ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700'
                 }`}>
-                  {enabled ? 'Active on Save' : 'Paused on Save'}
+                  {simulatedTriggers.has(selectedTriggerApp) ? 'Simulation only' : enabled ? 'Active on Save' : 'Paused on Save'}
                 </span>
               </div>
 
@@ -1825,7 +1943,7 @@ export const WorkflowBuilderPage: React.FC = () => {
                     <AppIcon app={selectedActionApp} size="sm" />
                     <span className="text-xs font-bold text-slate-800">Action: {selectedActionApp.toUpperCase()}</span>
                   </div>
-                  <p className="text-xs text-slate-600 font-medium">{selectedActionType}</p>
+                  <p className="text-xs text-slate-600 font-medium">{currentActionLabel}</p>
                   <pre className="mt-2 p-2 bg-slate-50 text-[11px] rounded text-slate-600 font-mono overflow-x-auto">
                     {JSON.stringify(actionParams, null, 2)}
                   </pre>
@@ -1834,8 +1952,19 @@ export const WorkflowBuilderPage: React.FC = () => {
 
               {/* Conditions summary */}
               {conditions.length > 0 && (
-                <div className="p-3 bg-purple-50 rounded-xl border border-purple-100 text-xs text-purple-900">
-                  <strong>Filter Active:</strong> Proceed only when {conditions[0].field} {conditions[0].operator} "{conditions[0].value}"
+                <div className="p-3 bg-purple-50 rounded-xl border border-purple-100 text-xs text-purple-900 space-y-1">
+                  <strong className="block">
+                    {conditions.length === 1 ? 'Filter Active:' : `Filters Active (${conditions.length}):`}
+                  </strong>
+                  <ul className="list-disc pl-4 space-y-0.5">
+                    {conditions.map((c, idx) => (
+                      <li key={idx}>
+                        Proceed only when <code className="font-mono">{c.field}</code>{' '}
+                        <strong>{c.operator.replace('_', ' ')}</strong>
+                        {c.operator !== 'exists' ? <> &quot;{c.value}&quot;</> : null}
+                      </li>
+                    ))}
+                  </ul>
                 </div>
               )}
             </div>

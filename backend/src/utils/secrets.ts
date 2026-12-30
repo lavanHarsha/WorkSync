@@ -1,18 +1,42 @@
-/**
- * Central secret handling with automatic cloud environment detection (Render, Railway, Vercel).
- * Provides safe, robust fallbacks so the server never crashes on startup due to missing optional URLs.
- */
 import logger from './logger';
 
 const DEV_FALLBACK = 'worksync-dev-only-secret-do-not-use-in-production-2026-fallback-key';
 
 export const isProduction = (): boolean => process.env.NODE_ENV === 'production';
 
-export const jwtSecret = (): string => {
-  return process.env.JWT_SECRET || DEV_FALLBACK;
+export const frontendOrigins = (): string[] => {
+  const configured = process.env.CORS_ORIGINS ?? (isProduction() ? '' : 'http://localhost:5173,http://localhost:3000');
+  const origins: string[] = [];
+  for (const value of [process.env.FRONTEND_URL, ...configured.split(',')]) {
+    if (!value?.trim()) continue;
+    try {
+      const url = new URL(value.trim());
+      if (url.protocol === 'https:' || url.protocol === 'http:') origins.push(url.origin);
+    } catch {
+      logger.warn('Ignoring an invalid frontend origin');
+    }
+  }
+  return origins;
 };
 
-export const refreshSecret = (): string => process.env.JWT_REFRESH_SECRET || jwtSecret() + ':refresh';
+const PLACEHOLDER = /^(?:replace[-_]with|worksync-(?:dev-only|production-jwt|ci-only))/i;
+
+const productionSecret = (name: string, value: string | undefined): string => {
+  if (!value || Buffer.byteLength(value.trim()) < 32 || PLACEHOLDER.test(value.trim())) {
+    throw new Error(name + ' must be configured with a random secret of at least 32 bytes in production');
+  }
+  return value;
+};
+
+export const jwtSecret = (): string => isProduction()
+  ? productionSecret('JWT_SECRET', process.env.JWT_SECRET)
+  : process.env.JWT_SECRET || DEV_FALLBACK;
+
+export const refreshSecret = (): string => {
+  const configured = process.env.JWT_REFRESH_SECRET;
+  if (!configured) return jwtSecret() + ':refresh';
+  return isProduction() ? productionSecret('JWT_REFRESH_SECRET', configured) : configured;
+};
 
 export const oauthStateSecret = (): string => jwtSecret() + ':oauth-state';
 
@@ -30,26 +54,13 @@ export const assertProductionConfig = (): void => {
     logger.info({ apiPublicUrl: process.env.API_PUBLIC_URL }, 'Auto-configured API_PUBLIC_URL');
   }
 
-  // 2. Auto-detect FRONTEND_URL & CORS_ORIGINS
-  if (!process.env.FRONTEND_URL || process.env.FRONTEND_URL === 'https://worksync.vercel.app') {
-    process.env.FRONTEND_URL = 'https://work-sync-six.vercel.app';
-  }
-  if (!process.env.CORS_ORIGINS) {
-    process.env.CORS_ORIGINS = 'https://work-sync-six.vercel.app,https://worksync.vercel.app,http://localhost:5173,http://localhost:3000';
-  }
+  process.env.FRONTEND_URL ||= isProduction()
+    ? 'https://work-sync-six.vercel.app'
+    : 'http://localhost:5173';
 
-  // 3. Ensure JWT_SECRET is present
-  if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 16) {
-    process.env.JWT_SECRET = 'worksync-production-jwt-secret-key-2026-auto-generated-fallback-string';
-  }
-
-  // 4. Validate essential database connection strings
-  const problems: string[] = [];
-  if (!process.env.MONGODB_URI) {
-    problems.push('MONGODB_URI is required');
-  }
-
-  if (problems.length) {
-    throw new Error('Invalid production configuration:\n - ' + problems.join('\n - '));
-  }
+  if (!isProduction()) return;
+  jwtSecret();
+  refreshSecret();
+  if (!process.env.MONGODB_URI) throw new Error('MONGODB_URI is required in production');
+  if (!process.env.REDIS_URL) throw new Error('REDIS_URL is required in production');
 };

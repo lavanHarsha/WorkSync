@@ -1,5 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { sanitizeReturnTo, createState, verifyState } from './oauth';
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe('OAuth Utilities - sanitizeReturnTo', () => {
   it('allows localhost and loopback with various ports', () => {
@@ -8,11 +10,15 @@ describe('OAuth Utilities - sanitizeReturnTo', () => {
     expect(sanitizeReturnTo('http://127.0.0.1:8080')).toBe('http://127.0.0.1:8080');
   });
 
-  it('allows vercel.app domains and subdomains', () => {
+  it('allows configured production origins and rejects unlisted previews', () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    vi.stubEnv('FRONTEND_URL', 'https://work-sync-six.vercel.app');
+    vi.stubEnv('CORS_ORIGINS', 'https://work-sync-preview.vercel.app');
     expect(sanitizeReturnTo('https://work-sync-six.vercel.app')).toBe('https://work-sync-six.vercel.app');
     expect(sanitizeReturnTo('https://work-sync-six.vercel.app/apps')).toBe('https://work-sync-six.vercel.app');
-    expect(sanitizeReturnTo('https://worksync.vercel.app')).toBe('https://worksync.vercel.app');
-    expect(sanitizeReturnTo('https://preview-123.vercel.app/test')).toBe('https://preview-123.vercel.app');
+    expect(sanitizeReturnTo('https://work-sync-preview.vercel.app')).toBe('https://work-sync-preview.vercel.app');
+    expect(sanitizeReturnTo('https://preview-123.vercel.app/test')).toBeNull();
+    expect(sanitizeReturnTo('http://localhost:5173')).toBeNull();
   });
 
   it('rejects malicious external domains (prevents open redirects)', () => {
@@ -44,5 +50,11 @@ describe('OAuth State - createState & verifyState', () => {
     const { state, nonce } = createState('user_123', 'google_sheets');
     const tamperedState = state.slice(0, -5) + 'xxxxx';
     expect(() => verifyState(tamperedState, 'google_sheets', nonce)).toThrow(/invalid or expired/i);
+  });
+
+  it('rejects a cookie nonce with the wrong length or value', () => {
+    const { state, nonce } = createState('user_123', 'google_sheets');
+    expect(() => verifyState(state, 'google_sheets', nonce.slice(1))).toThrow(/mismatch/i);
+    expect(() => verifyState(state, 'google_sheets', 'z'.repeat(nonce.length))).toThrow(/mismatch/i);
   });
 });

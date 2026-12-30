@@ -5,6 +5,7 @@ import {
   IDashboardStats,
   IActivityChartPoint,
   IAppDefinition,
+  ConnectorDestination,
 } from '../types';
 
 const getApiBase = (): string => {
@@ -21,8 +22,10 @@ const getApiBase = (): string => {
 
 const API_BASE = getApiBase();
 
+const PUBLIC_AUTH_ENDPOINTS = ['/auth/login', '/auth/register', '/auth/demo', '/auth/refresh', '/auth/logout'];
+
 class ApiService {
-  private isRefreshing = false;
+  private refreshPromise: Promise<string | null> | null = null;
 
   private getToken(): string | null {
     return localStorage.getItem('worksync_token');
@@ -31,9 +34,38 @@ class ApiService {
   private setToken(token: string | null): void {
     if (token) {
       localStorage.setItem('worksync_token', token);
+      localStorage.setItem('worksync_has_session', '1');
     } else {
       localStorage.removeItem('worksync_token');
     }
+  }
+
+  private async ensureRefreshedToken(signal?: AbortSignal): Promise<string | null> {
+    if (!this.refreshPromise) {
+      this.refreshPromise = this.refresh(signal)
+        .then((refreshRes) => {
+          if (refreshRes.success && refreshRes.token) {
+            this.setToken(refreshRes.token);
+            return refreshRes.token;
+          }
+          if (!signal?.aborted) {
+            this.setToken(null);
+            localStorage.removeItem('worksync_has_session');
+          }
+          return null;
+        })
+        .catch(() => {
+          if (!signal?.aborted) {
+            this.setToken(null);
+            localStorage.removeItem('worksync_has_session');
+          }
+          return null;
+        })
+        .finally(() => {
+          this.refreshPromise = null;
+        });
+    }
+    return this.refreshPromise;
   }
 
   private async request<T>(
@@ -58,22 +90,13 @@ class ApiService {
       headers,
     });
 
-    // Attempt token refresh on 401 for non-auth requests
-    if (response.status === 401 && !isRetry && !endpoint.includes('/auth/')) {
-      if (!this.isRefreshing) {
-        this.isRefreshing = true;
-        try {
-          const refreshRes = await this.refresh(options.signal ?? undefined);
-          if (refreshRes.success && refreshRes.token) {
-            this.setToken(refreshRes.token);
-            this.isRefreshing = false;
-            return this.request<T>(endpoint, options, true);
-          }
-        } catch {
-          if (!options.signal?.aborted) this.setToken(null);
-        } finally {
-          this.isRefreshing = false;
-        }
+    const isPublicAuth = PUBLIC_AUTH_ENDPOINTS.some((p) => endpoint.startsWith(p));
+
+    // Attempt token refresh on 401 for all protected endpoints (including /auth/me, /auth/profile, /auth/password, /auth/preferences)
+    if (response.status === 401 && !isRetry && !isPublicAuth) {
+      const refreshedToken = await this.ensureRefreshedToken(options.signal ?? undefined);
+      if (refreshedToken) {
+        return this.request<T>(endpoint, options, true);
       }
     }
 
@@ -294,6 +317,13 @@ class ApiService {
       method: 'POST',
       body: JSON.stringify({ authData }),
     });
+  }
+
+  async getAppDestinations(appId: 'linear' | 'todoist', cursor?: string, signal?: AbortSignal) {
+    const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
+    return this.request<{ success: boolean; destinations: ConnectorDestination[]; nextCursor: string | null }>(
+      `/apps/${appId}/destinations${query}`, { signal },
+    );
   }
 
   async getOAuthStartUrl(appId: string) {

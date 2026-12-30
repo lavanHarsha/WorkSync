@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { RequestSchemas } from '../middleware/validate';
 import { RUN_STATES } from '../types';
-import { connectAppSchema, disconnectAppSchema, oauthCallbackSchema, oauthStartSchema } from '../validators/appsValidators';
+import { appDestinationsSchema, connectAppSchema, disconnectAppSchema, oauthCallbackSchema, oauthStartSchema } from '../validators/appsValidators';
 import { changePasswordSchema, loginSchema, registerSchema, updatePreferencesSchema, updateProfileSchema } from '../validators/authValidators';
 import { getExecutionByIdSchema, getExecutionsSchema } from '../validators/executionValidators';
 import { createWorkflowSchema, getWorkflowsSchema, idParams, testWorkflowSchema, updateWorkflowSchema, webhookSchema } from '../validators/workflowValidators';
@@ -119,6 +119,11 @@ route('get', '/history/{id}/status', 'Read the run state', { request: getExecuti
 route('delete', '/history', 'Archive execution history', {});
 route('get', '/analytics/stats', 'Get dashboard statistics', { output: success.extend({ stats: jsonObject }).loose() });
 route('get', '/apps', 'List connector capabilities', { output: success.extend({ apps: z.array(jsonObject) }).loose() });
+route('get', '/apps/{appId}/destinations', 'List authorized Linear teams or Todoist projects', {
+  request: appDestinationsSchema,
+  output: success.extend({ destinations: z.array(z.object({ id: z.string(), label: z.string() })), nextCursor: z.string().nullable() }),
+  errors: { 403: 'Regular account required', 404: 'Connector has no destination picker', 409: 'Connector is disconnected', 422: 'Provider rejected the request', 429: 'Provider rate limited the request', 502: 'Provider unavailable' },
+});
 route('post', '/apps/{appId}/connect', 'Connect a credential-based app', { request: connectAppSchema, errors: { 403: 'Regular account required' } });
 route('post', '/apps/{appId}/disconnect', 'Disconnect an app', { request: disconnectAppSchema, errors: { 403: 'Regular account required' } });
 route('get', '/apps/{appId}/oauth/start', 'Start provider OAuth', { request: oauthStartSchema, output: success.extend({ url: z.string() }), errors: { 302: 'Redirect to the provider', 403: 'Regular account required' } });

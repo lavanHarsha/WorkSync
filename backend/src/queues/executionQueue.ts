@@ -5,12 +5,10 @@ import logger from '../utils/logger';
 /** Creates a BullMQ-compatible Redis connection whose errors are logged once instead of spamming stderr. */
 export const createRedisConnection = (label: string, blocking = false): Redis => {
   const url = process.env.REDIS_URL || 'redis://127.0.0.1:6379';
-  const isTls = url.startsWith('rediss://');
   const conn = new Redis(url, {
     maxRetriesPerRequest: blocking ? null : 1,
     ...(blocking ? {} : { enableOfflineQueue: false, commandTimeout: 5000 }),
     retryStrategy: (times) => Math.min(times * 1000, 15000),
-    ...(isTls ? { tls: { rejectUnauthorized: false } } : {}),
   });
   let lastLogged = 0;
   conn.on('error', (err: Error) => {

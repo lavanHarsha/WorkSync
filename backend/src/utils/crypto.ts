@@ -1,23 +1,25 @@
 import crypto from 'crypto';
+import { isProduction } from './secrets';
 
 const ALGORITHM = 'aes-256-gcm';
 const IV_LENGTH = 12; // recommended IV size for GCM
 const VERSION = 'v1';
 
 /**
- * Loads the 32-byte key from ENCRYPTION_KEY (64 hex chars or base64).
- * Throws if missing/invalid so we never silently store data unencrypted.
+ * Loads a 32-byte hex or base64 key. Development can derive a key for disposable data.
  */
 const getKey = (): Buffer => {
   const raw = process.env.ENCRYPTION_KEY;
-  if (!raw) {
-    return crypto.createHash('sha256').update(process.env.JWT_SECRET || 'worksync-encryption-key-fallback-2026').digest();
+  if (raw && /^[0-9a-f]{64}$/i.test(raw)) return Buffer.from(raw, 'hex');
+  if (raw && /^[A-Za-z0-9+/_-]{43}=?$/.test(raw)) {
+    const key = Buffer.from(raw, 'base64');
+    const standard = raw.replace(/-/g, '+').replace(/_/g, '/').replace(/=$/, '');
+    if (key.toString('base64').replace(/=$/, '') === standard) return key;
   }
-  const key = /^[0-9a-fA-F]{64}$/.test(raw) ? Buffer.from(raw, 'hex') : Buffer.from(raw, 'base64');
-  if (key.length !== 32) {
-    return crypto.createHash('sha256').update(raw).digest();
+  if (isProduction()) {
+    throw new Error('ENCRYPTION_KEY must contain exactly 32 bytes in hex or base64 in production');
   }
-  return key;
+  return crypto.createHash('sha256').update(raw || process.env.JWT_SECRET || 'worksync-encryption-key-fallback-2026').digest();
 };
 
 /** Fails fast at startup if the key is unusable. */

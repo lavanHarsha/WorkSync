@@ -44,6 +44,9 @@ export const notConnected = (app: string): IntegrationError =>
 export const invalidConfig = (app: string, message: string): IntegrationError =>
   new IntegrationError(app, 'INVALID_CONFIG', message);
 
+export const invalidProviderResponse = (app: string): IntegrationError =>
+  new IntegrationError(app, 'UPSTREAM_ERROR', `${app} returned an unexpected response`, { statusCode: 502 });
+
 /** Maps an HTTP status from a provider to a typed, correctly-retryable error. */
 export const fromHttpStatus = (
   app: string,
@@ -52,10 +55,11 @@ export const fromHttpStatus = (
 ): IntegrationError => {
   if (status === 429) {
     const seconds = Number(retryAfterHeader);
+    const delay = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(String(retryAfterHeader)) - Date.now();
     return new IntegrationError(app, 'RATE_LIMITED', `${app} rate limit hit`, {
       retryable: true,
       statusCode: status,
-      retryAfterMs: Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : undefined,
+      retryAfterMs: delay > 0 && Number.isSafeInteger(Math.ceil(delay)) ? Math.ceil(delay) : undefined,
     });
   }
   if (status === 401 || status === 403) {

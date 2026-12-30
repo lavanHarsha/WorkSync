@@ -4,7 +4,7 @@ WORKSYNC PLATFORM - COMPLETE QUALITY ASSURANCE & SOFTWARE TESTING REPORT
 Execution Date:    Tue, 27 Oct 2026 18:18:45 GMT
 Target URL:        https://work-sync-six.vercel.app
 Backend API:       https://worksync-fobf.onrender.com/api
-Test Account:      sundayleftmebroken99@gmail.com
+Test Account:      [redacted]
 Browser Runner:    Google Chrome (Headless) on Windows 11
 Summary:           38 / 39 Passed (97% Pass Rate)
 Bugs / Anomalies:  1 Logged

@@ -153,6 +153,12 @@ describe('ExecutionEngine - Variable Interpolation', () => {
     expect(result).toBe('Status: {{trigger.missingField}}');
   });
 
+  it('resolves || fallback variable chains and leaves tag intact if none resolve', () => {
+    const template = 'Lead: {{trigger.subject || trigger.email || trigger.name}} | Unresolved: {{trigger.a || trigger.b}}';
+    const result = ExecutionEngine.interpolateVariables(template, { subject: '', email: 'hotlead@enterprise.com' });
+    expect(result).toBe('Lead: hotlead@enterprise.com | Unresolved: {{trigger.a || trigger.b}}');
+  });
+
   it('preserves non-string primitives', () => {
     expect(ExecutionEngine.interpolateVariables(1234, {})).toBe(1234);
     expect(ExecutionEngine.interpolateVariables(true, {})).toBe(true);
@@ -176,7 +182,7 @@ describe('ExecutionEngine - Error Handling & Rethrowing', () => {
       statusCode: 401,
     });
 
-    vi.spyOn(ExecutionEngine, 'executeActionMock').mockRejectedValueOnce(integrationErr);
+    vi.spyOn(ExecutionEngine, 'executeLiveAction').mockRejectedValueOnce(integrationErr);
     const createSpy = vi.spyOn(Execution, 'create').mockResolvedValueOnce({
       _id: 'exec_failed_1',
       status: 'failed',
@@ -228,7 +234,7 @@ describe('ExecutionEngine - Error Handling & Rethrowing', () => {
       retryAfterMs: 5000,
     });
 
-    vi.spyOn(ExecutionEngine, 'executeActionMock').mockRejectedValueOnce(retryableErr);
+    vi.spyOn(ExecutionEngine, 'executeLiveAction').mockRejectedValueOnce(retryableErr);
     vi.spyOn(Execution, 'create').mockResolvedValueOnce({
       _id: 'exec_failed_2',
       status: 'failed',

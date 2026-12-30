@@ -273,7 +273,8 @@ const pollGithub = async (wf: IWorkflow, state: Record<string, any>): Promise<Po
   const cursor: string | undefined = state.cursor;
   if (!cursor) return { events: [], state: { cursor: new Date().toISOString() } };
 
-  const wantsPr = normalizeEventId(wf.trigger.event).includes('pull');
+  const event = normalizeEventId(wf.trigger.event);
+  const wantsPr = event === 'new_pr' || event.includes('pull');
   try {
     const octokit = new Octokit({ auth: creds.accessToken, request: { timeout: 10_000 } });
     let items: any[];

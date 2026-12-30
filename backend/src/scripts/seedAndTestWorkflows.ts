@@ -1,48 +1,23 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
-import dns from 'dns';
-dns.setServers(['8.8.8.8', '1.1.1.1', '8.8.4.4']);
-
 import mongoose from 'mongoose';
 import { User } from '../models/User';
 import { Integration } from '../models/Integration';
-import { Workflow } from '../models/Workflow';
+import { Workflow, type IWorkflow } from '../models/Workflow';
 import { ExecutionEngine } from '../services/executionEngine';
 import { APP_CATALOG } from '../controllers/appsController';
 
 async function main() {
-  const mongoUri = process.env.MONGODB_URI;
-  if (!mongoUri) {
-    console.error('MONGODB_URI not found in env');
-    process.exit(1);
+  const mongoUri = process.env.WORKSYNC_SEED_MONGODB_URI;
+  const email = process.env.WORKSYNC_SEED_EMAIL?.trim().toLowerCase();
+  if (!mongoUri || !/^mongodb:\/\/(?:127\.0\.0\.1|localhost):\d+\/worksync_seed_[a-z0-9_]+$/i.test(mongoUri) ||
+      !email || !email.endsWith('@example.test')) {
+    throw new Error('Use a loopback worksync_seed_* MongoDB database and a disposable @example.test account');
   }
 
-  console.log('Connecting to MongoDB...');
   await mongoose.connect(mongoUri);
-  console.log('Connected to MongoDB successfully.');
-
-  // Find user by either email spelling
-  const candidateEmails = [
-    'sundayletmebroken99@gmail.com',
-    'sundayleftmebroken99@gmail.com',
-  ];
-
-  let user = await User.findOne({ email: { $in: candidateEmails } });
-  if (!user) {
-    console.log('User not found by email, searching all users...');
-    const anyUser = await User.findOne({});
-    if (anyUser) {
-      user = anyUser;
-      console.log(`Using existing user: ${user.email} (${user._id})`);
-    } else {
-      console.error('No users found in database.');
-      process.exit(1);
-    }
-  } else {
-    console.log(`Found target user: ${user.email} (${user._id})`);
-  }
-
+  const user = await User.findOne({ email }).orFail();
   const userId = user._id;
 
   // 1. Ensure all integration apps are connected for this user
@@ -74,7 +49,7 @@ async function main() {
 
   // 2. Define Production-Grade Sample Workflows
   console.log('\n--- Creating & Verifying Sample Workflows ---');
-  const sampleWorkflowsData = [
+  const sampleWorkflowsData: Pick<IWorkflow, 'name' | 'description' | 'trigger' | 'action' | 'enabled'>[] = [
     {
       name: 'AI Survey Feedback Synthesizer',
       description: 'Automatically analyzes and synthesizes responses from Google Forms with OpenAI GPT.',
@@ -197,8 +172,8 @@ async function main() {
       });
       console.log(`\nCreated workflow: "${wf.name}" (ID: ${wf._id})`);
     } else {
-      wf.trigger = wfData.trigger as any;
-      wf.action = wfData.action as any;
+      wf.trigger = wfData.trigger;
+      wf.action = wfData.action;
       wf.description = wfData.description;
       wf.enabled = true;
       await wf.save();
@@ -207,7 +182,7 @@ async function main() {
 
     // 3. Test execute the workflow to make sure it works end-to-end
     console.log(`Testing execution for "${wf.name}" (${wf.trigger.app} -> ${wf.action.app})...`);
-    const execution = await ExecutionEngine.executeWorkflow(wf, userId.toString());
+    const execution = await ExecutionEngine.executeWorkflow(wf, userId.toString(), { simulate: true });
     console.log(`✔ Execution Status: ${execution.status}`);
     console.log(`  Trigger Step: ${execution.logs[0]?.title} [${execution.logs[0]?.status}]`);
     console.log(`  Action Step:  ${execution.logs[2]?.title} [${execution.logs[2]?.status}]`);
@@ -215,7 +190,7 @@ async function main() {
   }
 
   console.log('\n============================================================');
-  console.log('🎉 SUCCESS: All apps connected and sample workflows verified!');
+  console.log('Finished generating local simulation fixtures.');
   console.log('============================================================');
 
   await mongoose.disconnect();

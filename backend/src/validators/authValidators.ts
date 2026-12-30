@@ -1,13 +1,14 @@
 import { z } from 'zod';
 
-const email = z.string().trim().toLowerCase().email('Please provide a valid email address').max(254);
-// bcrypt only uses the first 72 bytes, so cap there
-const password = z.string().min(6, 'Password must be at least 6 characters').max(72);
+export const accountEmail = z.string().trim().toLowerCase().email('Please provide a valid email address').max(254);
+// bcrypt consumes at most 72 UTF-8 bytes.
+const password = z.string().min(6, 'Password must be at least 6 characters')
+  .refine(value => Buffer.byteLength(value, 'utf8') <= 72, 'Password must be at most 72 bytes');
 
 export const registerSchema = {
   body: z.object({
     name: z.string().trim().min(1, 'Name is required').max(100),
-    email,
+    email: accountEmail,
     password,
     confirmPassword: z.string().optional(),
   }).refine((d) => !d.confirmPassword || d.password === d.confirmPassword, {
@@ -18,7 +19,7 @@ export const registerSchema = {
 
 export const loginSchema = {
   body: z.object({
-    email,
+    email: accountEmail,
     // No min length on login: don't leak password policy, just require presence
     password: z.string().min(1, 'Password is required').max(72),
   }),
