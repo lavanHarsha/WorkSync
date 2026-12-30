@@ -2,21 +2,6 @@ import mongoose from 'mongoose';
 import { Integration } from '../models/Integration';
 import { notConnected, invalidConfig } from './errors';
 
-export function readApiKey(data: Record<string, unknown>, fields = ['apiKey', 'token']): string | undefined {
-  for (const field of fields) {
-    const value = data[field];
-    if (typeof value !== 'string') continue;
-    const key = value.trim();
-    if (/^[\x21-\x7e]+$/.test(key) && !key.startsWith('ws_token_')) return key;
-  }
-}
-
-export async function getApiKey(userId: string, app: string, fields?: string[]): Promise<string> {
-  const key = readApiKey(await getCredentials(userId, app), fields);
-  if (!key) throw invalidConfig(app, 'A valid credential is required. Reconnect the app from Apps.');
-  return key;
-}
-
 /**
  * Loads and decrypts the stored credentials for a user's connected app.
  * Result must never be logged.

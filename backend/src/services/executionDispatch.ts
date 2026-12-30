@@ -1,6 +1,5 @@
 import { Types } from 'mongoose';
 import { Execution, ExecutionSource } from '../models/Execution';
-import type { RunState } from '../types';
 import { getExecutionQueue, getRedis, runJobId, RUN_ATTEMPTS } from '../queues/executionQueue';
 import { encrypt } from '../utils/crypto';
 import logger from '../utils/logger';
@@ -8,7 +7,7 @@ import logger from '../utils/logger';
 const DISPATCH_LEASE_MS = 30_000;
 export const RUN_RECHECK_MS = 5 * 60_000;
 const DISPATCH_BATCH = 25;
-const DISPATCHABLE: RunState[] = ['pending', 'queued', 'retrying', 'running'];
+const DISPATCHABLE = ['pending', 'queued', 'retrying', 'running'];
 
 interface AcceptedEvent {
   workflowId: string;
@@ -53,7 +52,7 @@ export async function acceptExecution(event: AcceptedEvent) {
   try {
     execution = await Execution.findOneAndUpdate(receipt, { $setOnInsert: insert }, {
       upsert: true,
-      returnDocument: 'after',
+      new: true,
       timestamps: false,
     }).select('+payloadHash').orFail();
   } catch (error) {
@@ -78,7 +77,7 @@ export async function dispatchExecutions(limit = DISPATCH_BATCH) {
     const run = await Execution.findOneAndUpdate(
       { status: { $in: DISPATCHABLE }, nextDispatchAt: { $lte: now } },
       { $set: { nextDispatchAt: leaseUntil } },
-      { sort: { nextDispatchAt: 1 }, returnDocument: 'after' },
+      { sort: { nextDispatchAt: 1 }, new: true },
     );
     if (!run) return;
 

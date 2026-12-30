@@ -24,9 +24,7 @@ export type ActionApp =
   | 'telegram'
   | 'airtable'
   | 'twilio'
-  | 'stripe'
-  | 'linear'
-  | 'todoist';
+  | 'stripe';
 
 export const RUN_STATES = ['pending', 'queued', 'running', 'retrying', 'succeeded', 'failed', 'skipped'] as const;
 export type RunState = (typeof RUN_STATES)[number];

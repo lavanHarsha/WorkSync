@@ -111,14 +111,15 @@ workflowSchema.index({ enabled: 1, 'trigger.app': 1 });
 workflowSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 // Increment against the current database value even if a poll wrote after this document was read.
-workflowSchema.pre('save', function () {
+workflowSchema.pre('save', function (next) {
   if (!this.isNew && (this.isModified('trigger') || this.isModified('enabled'))) {
     this.$inc('cursorRevision', 1);
   }
+  next();
 });
 
 // Generate an HMAC secret for any workflow with a webhook trigger
-workflowSchema.pre('save', function () {
+workflowSchema.pre('save', function (next) {
   if (
     !this.sandbox && this.trigger?.app === 'webhook' &&
     !this.webhookSecret &&
@@ -126,6 +127,7 @@ workflowSchema.pre('save', function () {
   ) {
     this.webhookSecret = 'whsec_' + crypto.randomBytes(32).toString('hex');
   }
+  next();
 });
 
 // Virtual for id

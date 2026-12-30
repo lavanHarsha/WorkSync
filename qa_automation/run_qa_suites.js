@@ -1,27 +1,23 @@
 // QA Automation Runner for WorkSync Platform
-// Target: isolated local Compose release stack
+// Target: https://work-sync-six.vercel.app/
 // Local Browser: Google Chrome (via puppeteer-core)
 
 const puppeteer = require('puppeteer-core');
 const fs = require('fs');
 const path = require('path');
 
-// Use a disposable account in the isolated Compose release stack.
-const { mkdtempSync } = require('node:fs');
-const { tmpdir } = require('node:os');
-const CHROME_PATH = process.env.WORKSYNC_QA_CHROME || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
-const TARGET_URL = 'http://127.0.0.1:5181';
-const API_BASE = TARGET_URL + '/api';
-const USER_EMAIL = process.env.WORKSYNC_QA_EMAIL;
-const USER_PASS = process.env.WORKSYNC_QA_PASSWORD;
+const CHROME_PATH = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+const TARGET_URL = 'https://work-sync-six.vercel.app';
+const API_BASE = 'https://worksync-fobf.onrender.com/api';
+const SCREENSHOTS_DIR = path.join(__dirname, 'screenshots');
 
-if (!USER_EMAIL || !USER_PASS) {
-  throw new Error('Set WORKSYNC_QA_EMAIL and WORKSYNC_QA_PASSWORD for a disposable local QA account');
+if (!fs.existsSync(SCREENSHOTS_DIR)) {
+  fs.mkdirSync(SCREENSHOTS_DIR, { recursive: true });
 }
 
-const OUTPUT_DIR = mkdtempSync(path.join(tmpdir(), 'worksync-legacy-qa-'));
-const SCREENSHOTS_DIR = path.join(OUTPUT_DIR, 'screenshots');
-fs.mkdirSync(SCREENSHOTS_DIR);
+// User credentials provided by customer
+const USER_EMAIL = 'sundayleftmebroken99@gmail.com';
+const USER_PASS = '123456';
 
 const results = [];
 const bugs = [];
@@ -531,13 +527,13 @@ async function run() {
       const inputs = Array.from(document.querySelectorAll('input'));
       const urlInput = inputs.find((i) => i.placeholder && i.placeholder.includes('http'));
       if (urlInput) {
-        urlInput.value = 'https://receiver.example.test/post';
+        urlInput.value = 'https://httpbin.org/post';
         urlInput.dispatchEvent(new Event('input', { bubbles: true }));
       }
     });
     dur = Date.now() - t0;
     await page.screenshot({ path: path.join(SCREENSHOTS_DIR, 'WF-04_action_config.png') });
-    logTest('Suite 4: Workflows', 'WF-04', 'Action Step Configuration', 'PASS', dur, 'Action app and endpoint configured', 'Configured Webhook action (POST to https://receiver.example.test/post)');
+    logTest('Suite 4: Workflows', 'WF-04', 'Action Step Configuration', 'PASS', dur, 'Action app and endpoint configured', 'Configured Webhook action (POST to https://httpbin.org/post)');
 
     // [WF-05] Save Workflow
     t0 = Date.now();
@@ -1117,7 +1113,7 @@ async function run() {
       report += `### [BUG] ${b.title}\n`;
       report += `- **Test ID:** ${b.testId}\n`;
       report += `- **Severity:** ${b.severity}\n`;
-      report += `- **Environment:** Local QA (${TARGET_URL})\n`;
+      report += `- **Environment:** Production (${TARGET_URL})\n`;
       report += `- **Browser & OS:** Google Chrome on Windows 11\n\n`;
       report += `**Steps to Reproduce:**\n${b.steps}\n\n`;
       report += `**Expected Result:**\n${b.expected}\n\n`;
@@ -1155,11 +1151,11 @@ async function run() {
   report += 'Sign-off Lead:     Software Test Engineer & Antigravity Autonomous QA Suite\n';
   report += '================================================================================\n';
 
-  const reportPathTxt = path.join(OUTPUT_DIR, 'QA_COMPREHENSIVE_REPORT.txt');
+  const reportPathTxt = path.join(__dirname, '..', 'QA_COMPREHENSIVE_REPORT.txt');
   fs.writeFileSync(reportPathTxt, report, 'utf8');
   console.log(`Report successfully saved to: ${reportPathTxt}`);
 
-  const reportJsonPath = path.join(OUTPUT_DIR, 'qa_results.json');
+  const reportJsonPath = path.join(__dirname, '..', 'qa_results.json');
   fs.writeFileSync(reportJsonPath, JSON.stringify({ summary: { totalTests, passedTests, failedTests }, results, bugs }, null, 2), 'utf8');
   console.log(`JSON Data successfully saved to: ${reportJsonPath}`);
 }

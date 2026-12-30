@@ -4,6 +4,7 @@ import crypto from 'crypto';
 import jwt from 'jsonwebtoken';
 import { User, IUser } from '../models/User';
 import { AuthRequest } from '../middleware/auth';
+import { SeedService } from '../services/seedService';
 import { sha256, safeEqual } from '../utils/crypto';
 import { jwtSecret, refreshSecret as refreshSecretKey } from '../utils/secrets';
 import { provisionDemoWorkspace } from '../services/demoService';
@@ -96,6 +97,9 @@ export const register = async (req: Request, res: Response, next: NextFunction):
       password: hashedPassword,
     });
 
+    // Auto-seed demo workflow and initial data
+    await SeedService.seedUserData(user._id);
+
     const token = await startSession(user, res);
 
     res.status(201).json({
@@ -136,6 +140,9 @@ export const login = async (req: Request, res: Response, next: NextFunction): Pr
       res.status(401).json({ success: false, message: 'Invalid email or password' });
       return;
     }
+
+    // Ensure demo data is seeded
+    await SeedService.seedUserData(user._id);
 
     const token = await startSession(user, res);
 
@@ -280,7 +287,7 @@ export const updateProfile = async (req: AuthRequest, res: Response, next: NextF
     const user = await User.findByIdAndUpdate(
       req.user?.id,
       { name },
-      { returnDocument: 'after', runValidators: true }
+      { new: true, runValidators: true }
     ).select('-password');
 
     res.status(200).json({
@@ -345,7 +352,7 @@ export const updatePreferences = async (req: AuthRequest, res: Response, next: N
           autoRetryFailed: Boolean(autoRetryFailed),
         },
       },
-      { returnDocument: 'after' }
+      { new: true }
     ).select('-password');
 
     res.status(200).json({

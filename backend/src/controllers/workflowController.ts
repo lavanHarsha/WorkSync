@@ -286,44 +286,18 @@ export const duplicateWorkflow = async (req: AuthRequest, res: Response, next: N
       return;
     }
 
-    const isWebhook = original.trigger.app === 'webhook';
-    const newWebhookId = isWebhook ? 'wh_' + Math.random().toString(36).substring(2, 14) : undefined;
-    const rawTrigger = typeof (original.trigger as any).toObject === 'function'
-      ? (original.trigger as any).toObject()
-      : { ...original.trigger };
-    const clonedTriggerParams = rawTrigger.parameters && typeof rawTrigger.parameters === 'object'
-      ? { ...rawTrigger.parameters }
-      : {};
-    if (isWebhook && newWebhookId) {
-      clonedTriggerParams.webhookId = newWebhookId;
-    }
-
-    const rawAction = typeof (original.action as any).toObject === 'function'
-      ? (original.action as any).toObject()
-      : { ...original.action };
-
-    const clonedConditions = (original.conditions || []).map((c: any) => ({
-      field: c.field,
-      operator: c.operator,
-      value: c.value,
-    }));
-
     const cloned = await Workflow.create({
       userId,
       name: `${original.name} (Copy)`,
       description: original.description,
       trigger: {
-        app: rawTrigger.app,
-        event: rawTrigger.event,
-        parameters: clonedTriggerParams,
-        ...(newWebhookId ? { webhookId: newWebhookId } : {}),
+        ...original.trigger,
+        webhookId: original.trigger.app === 'webhook'
+          ? 'wh_' + Math.random().toString(36).substring(2, 14)
+          : undefined,
       },
-      action: {
-        app: rawAction.app,
-        action: rawAction.action,
-        parameters: rawAction.parameters ? { ...rawAction.parameters } : {},
-      },
-      conditions: clonedConditions,
+      action: original.action,
+      conditions: original.conditions,
       enabled: false, // Start paused
       executionCount: 0,
       sandbox: original.sandbox,

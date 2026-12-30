@@ -28,9 +28,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const { signal } = controller;
     try {
       let storedToken = localStorage.getItem('worksync_token');
-      const hasSessionHint = localStorage.getItem('worksync_has_session') === '1';
       if (storedToken) {
-        localStorage.setItem('worksync_has_session', '1');
         try {
           const current = await api.getMe(signal);
           signal.throwIfAborted();
@@ -40,15 +38,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } catch {
           signal.throwIfAborted();
         }
-      } else if (!hasSessionHint) {
-        // Avoid unconditional /api/auth/refresh 401 console error for unauthenticated visitors
-        return;
       }
       const refreshed = await api.refresh(signal);
       signal.throwIfAborted();
       storedToken = refreshed.token;
       localStorage.setItem('worksync_token', storedToken);
-      localStorage.setItem('worksync_has_session', '1');
       const current = await api.getMe(signal);
       signal.throwIfAborted();
       setToken(storedToken);
@@ -56,7 +50,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       if (!signal.aborted) {
         localStorage.removeItem('worksync_token');
-        localStorage.removeItem('worksync_has_session');
         setToken(null);
         setUser(null);
       }
@@ -74,7 +67,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!user?.demoExpiresAt) return;
     const timer = window.setTimeout(() => {
       localStorage.removeItem('worksync_token');
-      localStorage.removeItem('worksync_has_session');
       setToken(null);
       setUser(null);
     }, Math.max(0, Date.parse(user.demoExpiresAt) - Date.now()));
@@ -85,7 +77,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const data = await api.login({ email, password });
     if (data.success && data.token) {
       localStorage.setItem('worksync_token', data.token);
-      localStorage.setItem('worksync_has_session', '1');
       setToken(data.token);
       setUser(data.user);
     }
@@ -98,7 +89,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     signal?.throwIfAborted();
     if (!data.success || !data.token || !data.user?.demoExpiresAt) throw new Error('The demo workspace could not be opened.');
     localStorage.setItem('worksync_token', data.token);
-    localStorage.setItem('worksync_has_session', '1');
     setToken(data.token);
     setUser(data.user);
   }, []);
@@ -107,7 +97,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const data = await api.register({ name, email, password, confirmPassword });
     if (data.success && data.token) {
       localStorage.setItem('worksync_token', data.token);
-      localStorage.setItem('worksync_has_session', '1');
       setToken(data.token);
       setUser(data.user);
     }
@@ -115,17 +104,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = async () => {
     restoration.current?.abort();
-    const hasToken = Boolean(localStorage.getItem('worksync_token'));
-    localStorage.removeItem('worksync_token');
-    localStorage.removeItem('worksync_has_session');
-    setToken(null);
-    setUser(null);
-    if (hasToken) {
-      try {
-        await api.logout();
-      } catch {
-        // Ignore network errors on logout so local state is always cleared
-      }
+    try {
+      await api.logout();
+    } catch {
+      // Ignore network errors on logout so local state is always cleared
+    } finally {
+      localStorage.removeItem('worksync_token');
+      setToken(null);
+      setUser(null);
     }
   };
 

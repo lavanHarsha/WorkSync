@@ -106,7 +106,7 @@ WorkSync/
 │   │   ├── models/               # Mongoose schemas: User, Workflow, Execution, Integration
 │   │   ├── queues/               # BullMQ connection & executionQueue management
 │   │   ├── routes/               # Express modular route definitions
-│   │   ├── services/             # ExecutionEngine, TriggerPoller, SchedulerHelper, DemoService
+│   │   ├── services/             # ExecutionEngine, TriggerPoller, SchedulerHelper, SeedService
 │   │   ├── utils/                # Crypto (AES-256-GCM), Logger (Pino), Secrets validator
 │   │   ├── workers/              # BullMQ ExecutionWorker daemon & repeatable pollers
 │   │   └── server.ts             # Server bootstrap, MongoDB connection, graceful shutdown
@@ -125,16 +125,16 @@ WorkSync/
 
 ### Frontend
 - **Framework**: React 18 with TypeScript
-- **Build Tool**: Vite 8
+- **Build Tool**: Vite 5
 - **Styling**: Tailwind CSS + PostCSS + Autoprefixer
 - **Icons**: Lucide React
-- **Routing**: React Router DOM 7 with Protected & Guest Routes
+- **Routing**: React Router DOM 6 with Protected & Guest Routes
 - **HTTP Client**: Native Fetch with automatic 401 token refresh interceptor
 
 ### Backend API & Workers
 - Node.js 24 with TypeScript 5
 - **Web Framework**: Express 4
-- **Database Layer**: Mongoose 9 (MongoDB ODM)
+- **Database Layer**: Mongoose 8 (MongoDB ODM)
 - **Task Queue & Scheduler**: BullMQ 6 + ioredis 6
 - **Logging & Telemetry**: Pino + Pino-HTTP
 - **Security**: Helmet, Cookie-Parser, CORS, Express-Rate-Limit, Zod validation
@@ -203,7 +203,7 @@ The tables describe operations implemented in the repository. **Live OAuth** req
 | Slack | Sandbox/Simulated | Simulate a channel message or mention. |
 | Discord | Sandbox/Simulated | Simulate a channel message. |
 | Stripe | Sandbox/Simulated | Build and test sample payment or customer events. |
-| Microsoft Teams, OpenAI, Telegram, Twilio, Linear, Todoist | Unavailable | No connector trigger is offered. |
+| Microsoft Teams, OpenAI, Telegram, Twilio | Unavailable | No connector trigger is offered. |
 
 The builder also lists Gmail starred email and Google Sheets updated-row options. The live pollers use the inbox and append-only detection described above.
 
@@ -224,17 +224,7 @@ The builder also lists Gmail starred email and Google Sheets updated-row options
 | Telegram | Webhook/API Key | Send a message using a bot token. |
 | Twilio | Webhook/API Key | Send an SMS using Twilio credentials. |
 | Stripe | Webhook/API Key | Create a customer. |
-| Linear | Webhook/API Key | Create an issue in an authorized team. |
-| Todoist | Webhook/API Key | Create a task in the Inbox or an authorized project. |
 | Google Forms, WorkSync schedule | Unavailable | No connector action is offered. |
-
-### Connect Linear or Todoist
-
-1. In **Apps**, connect a Linear personal API key or Todoist API token. WorkSync checks read access before saving the encrypted credential.
-2. Choose **Create Issue** or **Create Task** in the builder. Load the connected account's teams or projects, or paste the destination ID. A blank Todoist project uses the Inbox.
-3. Run a sandbox test to check your payload and interpolation. For a live check, use a test team or project you control and send a signed event to the workflow's WorkSync webhook. The run history records the provider response, retries, and terminal outcome.
-
-Todoist uses a stable command ID for retries of the same run. Linear delivery can repeat if the provider creates an issue before WorkSync loses its response. [Linear API](https://linear.app/developers/graphql) · [Todoist API](https://developer.todoist.com/api/v1/)
 
 ---
 
@@ -464,7 +454,7 @@ Create a free cluster, configure network access for the backend, and provide a d
    - **Build Command**: `npm ci && npm run build`
    - **Start Command**: `npm start`
    - **Instance Type**: `Free`
-3. Configure `MONGODB_URI`, `REDIS_URL`, a random `JWT_SECRET` of at least 32 bytes, and a 32-byte hex or base64 `ENCRYPTION_KEY`. Keep the existing valid encryption key when upgrading so saved connections remain readable. If you set `JWT_REFRESH_SECRET`, use a separate random secret of at least 32 bytes.
+3. Add the environment variables from the Backend table above.
 4. Deploy and use the assigned service URL as `API_PUBLIC_URL`. Free instances can sleep, which delays the first backend response.
 
 ### 4. Frontend Deployment (Vercel)
@@ -485,16 +475,6 @@ node scripts/check-readme-links.mjs
 ```
 
 The integration suite uses Dockerized MongoDB and Redis. It exercises trigger-to-worker execution, overlapping polls, webhook verification, retry recovery, demo isolation, and trace redaction. Provider reads and outbound HTTP use fixtures. The README check verifies repository files, image paths, and Markdown headings offline. [Run the integration suite](backend/QUEUE_IMPLEMENTATION.md#run-the-integration-suite) · [GitHub Actions workflow](.github/workflows/ci.yml)
-
-The release smoke suite builds the production images locally and tests Nginx routing, Swagger assets, demo isolation, session rotation, and signed webhook delivery through BullMQ. The QA database and Redis run in disposable containers on a separate network. Run the steps from the repository root with Bash. [Release Compose file](qa_automation/compose.release.yml) · [Smoke suite](qa_automation/smoke-release.mjs)
-
-```bash
-export WORKSYNC_QA_JWT_SECRET="$(openssl rand -hex 32)"
-export WORKSYNC_QA_ENCRYPTION_KEY="$(openssl rand -hex 32)"
-docker compose -f qa_automation/compose.release.yml up --build -d --wait
-node qa_automation/smoke-release.mjs
-docker compose -f qa_automation/compose.release.yml down
-```
 
 ---
 

@@ -24,9 +24,7 @@ export type ActionApp =
   | 'telegram'
   | 'airtable'
   | 'twilio'
-  | 'stripe'
-  | 'linear'
-  | 'todoist';
+  | 'stripe';
 
 export type ExecutionStatus = 'pending' | 'queued' | 'running' | 'retrying' | 'succeeded' | 'failed' | 'skipped' | 'success';
 
@@ -129,14 +127,8 @@ export interface IAppDefinition {
   color: string;
   description: string;
   connected?: boolean;
-  connectionType: 'built-in' | 'oauth' | 'webhook' | 'credentials';
   triggers: Array<{ id: string; name: string; description: string }>;
   actions: Array<{ id: string; name: string; description: string }>;
-}
-
-export interface ConnectorDestination {
-  id: string;
-  label: string;
 }
 
 export interface IDashboardStats {
@@ -146,7 +138,6 @@ export interface IDashboardStats {
   totalExecutions: number;
   successfulExecutions: number;
   failedExecutions: number;
-  skippedExecutions?: number;
   successRate: number;
 }
 
@@ -155,6 +146,5 @@ export interface IActivityChartPoint {
   day: string;
   success: number;
   failed: number;
-  skipped?: number;
   total: number;
 }

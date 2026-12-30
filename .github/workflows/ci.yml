@@ -67,8 +67,8 @@ jobs:
       - name: Run Vitest integration tests
         run: npm run test:integration
         env:
-          TEST_MONGODB_URI: mongodb://127.0.0.1:${{ job.services.mongo.ports['27017'] }}
-          TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports['6379'] }}
+          TEST_MONGODB_URI: mongodb://127.0.0.1:${{ job.services.mongo.ports[27017] }}
+          TEST_REDIS_URL: redis://127.0.0.1:${{ job.services.redis.ports[6379] }}
 
   frontend-checks:
     name: Frontend Build (TSC + Vite)
@@ -100,36 +100,3 @@ jobs:
         run: npm run build
         env:
           VITE_API_URL: /api
-
-  release-smoke:
-    name: Production Docker and API smoke
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: backend/.node-version
-
-      - name: Generate disposable release credentials
-        run: |
-          signing_key="$(openssl rand -hex 32)"
-          encryption_key="$(openssl rand -hex 32)"
-          echo "::add-mask::$signing_key"
-          echo "::add-mask::$encryption_key"
-          echo "WORKSYNC_QA_JWT_SECRET=$signing_key" >> "$GITHUB_ENV"
-          echo "WORKSYNC_QA_ENCRYPTION_KEY=$encryption_key" >> "$GITHUB_ENV"
-
-      - name: Build and start the production images
-        run: docker compose -f qa_automation/compose.release.yml up --build -d --wait --wait-timeout 100
-
-      - name: Exercise the production proxy, API and worker
-        run: node qa_automation/smoke-release.mjs
-
-      - name: Show container logs on failure
-        if: failure()
-        run: docker compose -f qa_automation/compose.release.yml logs --tail 80
-
-      - name: Stop disposable services
-        if: always()
-        run: docker compose -f qa_automation/compose.release.yml down

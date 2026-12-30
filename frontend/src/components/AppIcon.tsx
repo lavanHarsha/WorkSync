@@ -16,8 +16,6 @@ import {
   Database,
   Smartphone,
   CreditCard,
-  CircleDot,
-  ListTodo,
 } from 'lucide-react';
 
 interface AppIconProps {
@@ -167,12 +165,6 @@ export const AppIcon: React.FC<AppIconProps> = ({
         bg: 'bg-indigo-50 text-indigo-700 border border-indigo-200',
         name: 'Stripe',
       };
-      break;
-    case 'linear':
-      config = { icon: CircleDot, bg: 'bg-indigo-50 text-indigo-600 border border-indigo-200', name: 'Linear' };
-      break;
-    case 'todoist':
-      config = { icon: ListTodo, bg: 'bg-rose-50 text-rose-600 border border-rose-200', name: 'Todoist' };
       break;
   }
 

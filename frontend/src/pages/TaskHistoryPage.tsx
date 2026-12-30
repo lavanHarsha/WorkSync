@@ -6,7 +6,6 @@ import { AppIcon } from '../components/AppIcon';
 import { StatusBadge } from '../components/StatusBadge';
 import { Modal } from '../components/Modal';
 import { StepTraceInspector } from '../components/StepTraceInspector';
-import { formatAppName } from '../utils/formatters';
 import {
   History,
   Search,
@@ -30,10 +29,7 @@ export const TaskHistoryPage: React.FC = () => {
 
   const [executions, setExecutions] = useState<IExecution[]>([]);
   const [total, setTotal] = useState<number>(0);
-  const [allTotal, setAllTotal] = useState<number | null>(null);
-  const [totalPages, setTotalPages] = useState<number>(1);
   const [isLoading, setIsLoading] = useState<boolean>(true);
-  const [fetchError, setFetchError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [page, setPage] = useState<number>(1);
 
@@ -70,7 +66,6 @@ export const TaskHistoryPage: React.FC = () => {
   const fetchHistory = async () => {
     try {
       setIsLoading(true);
-      setFetchError(null);
       const params: any = { page, limit: 30 };
       if (statusFilter !== 'all') params.status = statusFilter;
       if (workflowIdParam) params.workflowId = workflowIdParam;
@@ -79,11 +74,8 @@ export const TaskHistoryPage: React.FC = () => {
       if (data.success) {
         setExecutions(data.executions);
         setTotal(data.total);
-        setTotalPages(data.totalPages || 1);
-        if (statusFilter === 'all') setAllTotal(data.total);
       }
-    } catch (err: any) {
-      setFetchError(err.message || 'Failed to load execution history');
+    } catch (err) {
       console.error('Failed to load history:', err);
     } finally {
       setIsLoading(false);
@@ -104,8 +96,6 @@ export const TaskHistoryPage: React.FC = () => {
       if (res.success) {
         setExecutions([]);
         setTotal(0);
-        setAllTotal(0);
-        setTotalPages(1);
       }
     } catch (err) {
       console.error('Failed to clear history:', err);
@@ -151,9 +141,9 @@ export const TaskHistoryPage: React.FC = () => {
       </div>
 
       {/* Filter Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
-        <div className="flex flex-wrap items-center gap-2">
-          {['all', 'success', 'skipped', 'failed'].map((st) => (
+      <div className="flex items-center justify-between bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
+        <div className="flex items-center gap-2">
+          {['all', 'success', 'failed'].map((st) => (
             <button
               key={st}
               onClick={() => {
@@ -166,7 +156,7 @@ export const TaskHistoryPage: React.FC = () => {
                   : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
               }`}
             >
-              {st === 'all' ? `All (${allTotal ?? total})` : statusFilter === st ? `${st} (${total})` : st}
+              {st === 'all' ? `All (${total})` : st}
             </button>
           ))}
 
@@ -180,15 +170,6 @@ export const TaskHistoryPage: React.FC = () => {
           )}
         </div>
       </div>
-
-      {fetchError && (
-        <div role="alert" className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs flex items-center justify-between">
-          <span>{fetchError}</span>
-          <button type="button" onClick={fetchHistory} className="font-bold underline hover:text-rose-900">
-            Retry
-          </button>
-        </div>
-      )}
 
       {/* Executions Table */}
       <div className="bg-white rounded-3xl border border-slate-200/80 shadow-xs overflow-hidden">
@@ -215,7 +196,7 @@ export const TaskHistoryPage: React.FC = () => {
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50/70 border-b border-slate-100 text-xs font-bold uppercase tracking-wider text-slate-600">
+              <thead className="bg-slate-50/70 border-b border-slate-100 text-xs font-bold uppercase tracking-wider text-slate-400">
                 <tr>
                   <th className="py-3.5 pl-6">Workflow</th>
                   <th className="py-3.5">Trigger</th>
@@ -247,8 +228,8 @@ export const TaskHistoryPage: React.FC = () => {
                       <td className="py-4">
                         <div className="flex items-center gap-2">
                           <AppIcon app={triggerApp} size="sm" />
-                          <span className="text-xs font-medium text-slate-700">
-                            {formatAppName(triggerApp)}
+                          <span className="text-xs font-medium text-slate-700 capitalize">
+                            {triggerApp}
                           </span>
                         </div>
                       </td>
@@ -256,8 +237,8 @@ export const TaskHistoryPage: React.FC = () => {
                       <td className="py-4">
                         <div className="flex items-center gap-2">
                           <AppIcon app={actionApp} size="sm" />
-                          <span className="text-xs font-medium text-slate-700">
-                            {formatAppName(actionApp)}
+                          <span className="text-xs font-medium text-slate-700 capitalize">
+                            {actionApp}
                           </span>
                         </div>
                       </td>
@@ -291,32 +272,6 @@ export const TaskHistoryPage: React.FC = () => {
             </table>
           </div>
         )}
-
-        {totalPages > 1 && (
-          <div className="flex items-center justify-between px-6 py-4 border-t border-slate-100 bg-slate-50/50 text-xs">
-            <span className="text-slate-500">
-              Page <strong className="text-slate-800">{page}</strong> of <strong className="text-slate-800">{totalPages}</strong> ({total} total)
-            </span>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-              >
-                Previous
-              </button>
-              <button
-                type="button"
-                disabled={page >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40"
-              >
-                Next
-              </button>
-            </div>
-          </div>
-        )}
       </div>
 
       {/* Execution Details Drawer / Modal */}
@@ -339,19 +294,19 @@ export const TaskHistoryPage: React.FC = () => {
             {/* Quick telemetry stats */}
             <div className="grid grid-cols-3 gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
               <div>
-                <span className="text-slate-600 block text-[11px]">Execution ID</span>
+                <span className="text-slate-400 block text-[11px]">Execution ID</span>
                 <span className="font-mono font-semibold text-slate-800 truncate block">
                   {selectedExecution._id}
                 </span>
               </div>
               <div>
-                <span className="text-slate-600 block text-[11px]">Execution Duration</span>
+                <span className="text-slate-400 block text-[11px]">Execution Duration</span>
                 <span className="font-mono font-semibold text-slate-800">
                   {selectedExecution.duration === undefined ? 'Unavailable' : `${selectedExecution.duration} ms`}
                 </span>
               </div>
               <div>
-                <span className="text-slate-600 block text-[11px]">Started At</span>
+                <span className="text-slate-400 block text-[11px]">Started At</span>
                 <span className="font-mono text-slate-700">
                   {new Date(selectedExecution.startedAt).toLocaleTimeString()}
                 </span>

@@ -56,8 +56,8 @@ services:
       - NODE_ENV=${NODE_ENV:-production}
       - MONGODB_URI=${MONGODB_URI:-mongodb://mongo:27017/worksync}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
-      - ENCRYPTION_KEY=${ENCRYPTION_KEY:-}
-      - JWT_SECRET=${JWT_SECRET:-}
+      - ENCRYPTION_KEY=${ENCRYPTION_KEY}
+      - JWT_SECRET=${JWT_SECRET:-worksync-production-jwt-secret-replace-me}
       - JWT_REFRESH_SECRET=${JWT_REFRESH_SECRET:-}
       - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:5173,http://localhost:3000,http://localhost:80,http://localhost}
       - API_PUBLIC_URL=${API_PUBLIC_URL:-http://localhost:5000}

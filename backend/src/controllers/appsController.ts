@@ -1,12 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
-import { Integration, IIntegration } from '../models/Integration';
+import { Integration } from '../models/Integration';
 import { User } from '../models/User';
 import { LEGACY_DEMO_EMAIL } from '../services/demoPolicy';
 import { AuthRequest } from '../middleware/auth';
-import { IntegrationError, invalidConfig } from '../integrations/errors';
-import { getApiKey, readApiKey } from '../integrations/credentials';
-import { listLinearTeams } from '../integrations/linear';
-import { listTodoistProjects } from '../integrations/todoist';
+import { IntegrationError } from '../integrations/errors';
 import { assertHttpUrl } from '../integrations/http';
 import { SLACK_HOST } from '../integrations/slack';
 import { DISCORD_HOST } from '../integrations/discord';
@@ -224,59 +221,13 @@ export const APP_CATALOG = [
       { id: 'create_customer', name: 'Create Customer', description: 'Creates a new customer record in Stripe' },
     ],
   },
-  {
-    id: 'linear', name: 'Linear', category: 'Productivity', icon: 'CircleDot', color: '#5E6AD2',
-    description: 'Create issues in an authorized Linear team.', triggers: [],
-    actions: [{ id: 'create_issue', name: 'Create Issue', description: 'Create an issue with a title and optional description.' }],
-  },
-  {
-    id: 'todoist', name: 'Todoist', category: 'Productivity', icon: 'ListTodo', color: '#D1453B',
-    description: 'Capture tasks in your Todoist Inbox or a project.', triggers: [],
-    actions: [{ id: 'create_task', name: 'Create Task', description: 'Create a task with content and an optional description.' }],
-  },
 ];
 
 /** Apps that connect via API key / token instead of OAuth or incoming Webhooks */
-export const API_KEY_APPS = ['openai', 'telegram', 'airtable', 'twilio', 'stripe', 'linear', 'todoist'] as const;
+export const API_KEY_APPS = ['openai', 'telegram', 'airtable', 'twilio', 'stripe'] as const;
 
 /** Apps that need no credentials. */
 export const BUILT_IN_APPS = ['webhook', 'schedule'];
-
-const credentialFields = ['apiKey', 'token', 'botToken', 'secretKey', 'authToken'];
-
-function connectionType(appId: string) {
-  if (BUILT_IN_APPS.includes(appId)) return 'built-in';
-  if (isOAuthApp(appId)) return 'oauth';
-  return Object.hasOwn(WEBHOOK_HOSTS, appId) ? 'webhook' : 'credentials';
-}
-
-function hasSavedCredentials(integration?: IIntegration): boolean {
-  if (!integration?.connected) return false;
-  try {
-    const data = integration.getAuthData();
-    const appId = integration.appId;
-    if (isOAuthApp(appId)) return Boolean(data.accessToken || data.refreshToken);
-    if (connectionType(appId) === 'webhook') return typeof data.webhookUrl === 'string' && data.webhookUrl.length > 0;
-    const key = readApiKey(data, credentialFields);
-    return Boolean(key && (appId !== 'twilio' || /^AC[0-9a-f]{32}$/i.test(data.accountSid)));
-  } catch {
-    return false;
-  }
-}
-
-function destinationProvider(appId: string) {
-  if (appId === 'linear') return listLinearTeams;
-  if (appId === 'todoist') return listTodoistProjects;
-}
-
-function respondToConnectorError(error: unknown, res: Response, next: NextFunction): void {
-  if (!(error instanceof IntegrationError)) return next(error);
-  const status = error.code === 'INVALID_CONFIG' ? 400
-    : error.code === 'NOT_CONNECTED' ? 409
-    : error.code === 'RATE_LIMITED' ? 429
-    : error.retryable || error.statusCode === 502 ? 502 : 422;
-  res.status(status).json({ success: false, message: error.message });
-}
 
 export const getApps = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
   try {
@@ -284,13 +235,12 @@ export const getApps = async (req: AuthRequest, res: Response, next: NextFunctio
 
     // Fetch user's connected integrations from database
     const userIntegrations = await Integration.find({ userId });
-    const connectionMap = new Map(userIntegrations.map(integration => [integration.appId, integration]));
+    const connectionMap = new Map(userIntegrations.map((i) => [i.appId, i.connected]));
 
     const apps = APP_CATALOG.map((app) => ({
       ...app,
       // Built-in apps need no credentials; everything else is connected only via a stored connection
-      connected: BUILT_IN_APPS.includes(app.id) || hasSavedCredentials(connectionMap.get(app.id)),
-      connectionType: connectionType(app.id),
+      connected: BUILT_IN_APPS.includes(app.id) ? true : connectionMap.get(app.id) ?? false,
     }));
 
     res.status(200).json({
@@ -352,7 +302,7 @@ export const connectApp = async (req: AuthRequest, res: Response, next: NextFunc
       return;
     }
 
-    let dataToStore: Record<string, unknown>;
+    let dataToStore = authData || {};
     if (WEBHOOK_HOSTS[appId]) {
       try {
         const url = assertHttpUrl(appId, authData?.webhookUrl, {
@@ -364,22 +314,15 @@ export const connectApp = async (req: AuthRequest, res: Response, next: NextFunc
         res.status(400).json({ success: false, message: (err as Error).message });
         return;
       }
-    } else {
-      const apiKey = readApiKey(authData ?? {}, credentialFields);
-      if (!apiKey) throw invalidConfig(appId, `Enter a valid ${catalogApp.name} credential`);
-      dataToStore = { apiKey };
-      if (appId === 'twilio') {
-        const accountSid = typeof authData?.accountSid === 'string' ? authData.accountSid.trim() : '';
-        if (!/^AC[0-9a-f]{32}$/i.test(accountSid)) throw invalidConfig(appId, 'Enter a valid Twilio Account SID');
-        const fromNumber = typeof authData?.fromNumber === 'string' ? authData.fromNumber.trim() : authData?.fromPhone;
-        dataToStore = { apiKey, accountSid, fromNumber };
+    } else if ((API_KEY_APPS as readonly string[]).includes(appId as any)) {
+      if (typeof authData === 'string') {
+        dataToStore = { apiKey: authData.trim() };
+      } else if (authData && typeof authData === 'object') {
+        dataToStore = {
+          ...authData,
+          apiKey: (authData.apiKey || authData.token || authData.botToken || authData.secretKey || '').toString().trim(),
+        };
       }
-      if (appId === 'telegram' && (typeof authData?.chatId === 'string' || typeof authData?.chatId === 'number')) {
-        dataToStore.chatId = authData.chatId;
-      }
-      // A read-only provider request verifies new workspace connectors before replacing a saved key.
-      const provider = destinationProvider(appId);
-      if (provider) await provider(apiKey, undefined, 1);
     }
 
     // Use document.save() (not findOneAndUpdate) so the Integration pre-save hook encrypts authData
@@ -394,27 +337,11 @@ export const connectApp = async (req: AuthRequest, res: Response, next: NextFunc
 
     res.status(200).json({
       success: true,
-      message: destinationProvider(appId) ? `Verified and connected ${catalogApp.name}` : `Saved ${catalogApp.name} connection`,
+      message: `Successfully connected ${catalogApp.name}`,
       integration,
     });
   } catch (error) {
-    respondToConnectorError(error, res, next);
-  }
-};
-
-export const getAppDestinations = async (req: AuthRequest, res: Response, next: NextFunction): Promise<void> => {
-  const { appId } = req.params;
-  const provider = destinationProvider(appId);
-  if (!provider) {
-    res.status(404).json({ success: false, message: 'This connector has no destination picker' });
-    return;
-  }
-  try {
-    const key = await getApiKey(req.user!.id, appId);
-    const cursor = typeof req.query.cursor === 'string' ? req.query.cursor : undefined;
-    res.json({ success: true, ...await provider(key, cursor) });
-  } catch (error) {
-    respondToConnectorError(error, res, next);
+    next(error);
   }
 };
 
@@ -481,7 +408,9 @@ export const oauthCallback = async (req: Request, res: Response): Promise<void> 
   if (typeof state === 'string') {
     try {
       const decoded = verifyState(state, appId, undefined);
-      targetFrontend = sanitizeReturnTo(decoded.returnTo) ?? targetFrontend;
+      if (decoded.returnTo) {
+        targetFrontend = decoded.returnTo;
+      }
     } catch {
       // formal verification below handles invalid states
     }
@@ -507,7 +436,9 @@ export const oauthCallback = async (req: Request, res: Response): Promise<void> 
     }
 
     const { userId, returnTo } = verifyState(state, appId, req.cookies?.[STATE_COOKIE]);
-    targetFrontend = sanitizeReturnTo(returnTo) ?? targetFrontend;
+    if (returnTo) {
+      targetFrontend = returnTo;
+    }
     res.clearCookie(STATE_COOKIE, { path: '/api/apps' });
 
     if (!await User.exists({ _id: userId, expiresAt: null, email: { $ne: LEGACY_DEMO_EMAIL } })) {
@@ -544,7 +475,7 @@ export const disconnectApp = async (req: AuthRequest, res: Response, next: NextF
     const integration = await Integration.findOneAndUpdate(
       { userId, appId },
       { connected: false, authData: {} }, // drop stored tokens/webhook URLs on disconnect
-      { returnDocument: 'after' }
+      { new: true }
     );
 
     res.status(200).json({

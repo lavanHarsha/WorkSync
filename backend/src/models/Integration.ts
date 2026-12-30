@@ -57,10 +57,16 @@ integrationSchema.index({ userId: 1, appId: 1 }, { unique: true });
 integrationSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });
 
 // Encrypt authData before it is persisted (skips already-encrypted values)
-integrationSchema.pre('save', function () {
-  if (this.authData && !isEncrypted(this.authData) && Object.keys(this.authData).length > 0) {
-    this.authData = { __enc: encrypt(JSON.stringify(this.authData)) };
-    this.markModified('authData');
+integrationSchema.pre('save', function (next) {
+  try {
+    if (this.authData && !isEncrypted(this.authData) && Object.keys(this.authData).length > 0) {
+      this.authData = { __enc: encrypt(JSON.stringify(this.authData)) };
+      this.markModified('authData');
+    }
+    next();
+  } catch (err) {
+    // Message intentionally excludes authData contents
+    next(err as Error);
   }
 });
 

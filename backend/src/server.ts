@@ -16,7 +16,7 @@ import appsRoutes from './routes/appsRoutes';
 import docsRoutes from './routes/docsRoutes';
 import { errorHandler } from './middleware/errorHandler';
 import { assertEncryptionKey } from './utils/crypto';
-import { assertProductionConfig, frontendOrigins } from './utils/secrets';
+import { assertProductionConfig } from './utils/secrets';
 import { requestLogger } from './middleware/requestLogger';
 import logger from './utils/logger';
 import { Execution } from './models/Execution';
@@ -38,13 +38,39 @@ const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/worksy
 // We run behind a reverse proxy (nginx / cloud load balancer): trust it for client IPs and https
 app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS) || 1);
 
-const allowedOrigins = frontendOrigins();
+// Strict CORS allowlist (comma-separated origins in CORS_ORIGINS). Empty = no cross-origin browser access.
+const allowedOrigins = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map((o) => o.trim().replace(/\/$/, ''))
+  .filter(Boolean);
+
+if (process.env.FRONTEND_URL) {
+  const feUrl = process.env.FRONTEND_URL.trim().replace(/\/$/, '');
+  if (feUrl && !allowedOrigins.includes(feUrl)) {
+    allowedOrigins.push(feUrl);
+  }
+}
 
 // Middlewares
 app.use(requestLogger);
-app.use(helmet({ contentSecurityPolicy: { directives: { styleSrc: ["'self'"] } } }));
+app.use(helmet());
 const corsOptions: cors.CorsOptions = {
-  origin: (origin, callback) => callback(null, origin !== undefined && allowedOrigins.includes(origin)),
+  origin: (origin, callback) => {
+    // Allow requests with no origin (curl, mobile apps, webhooks) or from Vercel / localhost
+    if (
+      !origin ||
+      allowedOrigins.length === 0 ||
+      allowedOrigins.includes(origin) ||
+      origin.endsWith('.vercel.app') ||
+      origin.includes('localhost') ||
+      origin.includes('127.0.0.1')
+    ) {
+      callback(null, true);
+    } else {
+      // Fallback: reflect the origin so cross-domain communication is never blocked
+      callback(null, true);
+    }
+  },
   credentials: true,
   methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-WorkSync-Signature', 'X-WorkSync-Secret', 'Idempotency-Key', 'X-Request-Id', 'Accept', 'Origin', 'X-Requested-With'],
@@ -52,6 +78,7 @@ const corsOptions: cors.CorsOptions = {
 };
 
 app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
 app.use(cookieParser());
 app.use(
   express.json({

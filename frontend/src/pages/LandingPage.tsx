@@ -184,7 +184,7 @@ export const LandingPage: React.FC = () => {
                 <span className="w-3 h-3 rounded-full bg-rose-400" />
                 <span className="w-3 h-3 rounded-full bg-amber-400" />
                 <span className="w-3 h-3 rounded-full bg-emerald-400" />
-                <span className="text-xs font-medium text-slate-600 ml-2">WorkSync Interactive Flow Canvas</span>
+                <span className="text-xs font-medium text-slate-400 ml-2">WorkSync Interactive Flow Canvas</span>
               </div>
               <button
                 onClick={handleDemoPlay}
@@ -518,7 +518,7 @@ export const LandingPage: React.FC = () => {
             </div>
           </div>
 
-          <div className="pt-8 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-400">
+          <div className="pt-8 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between text-xs text-slate-500">
             <p>© {new Date().getFullYear()} WorkSync Inc. All rights reserved.</p>
             <p className="mt-2 sm:mt-0">Built for seamless automation & productivity.</p>
           </div>

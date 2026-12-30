@@ -13,11 +13,6 @@ export const disconnectAppSchema = {
   params: appIdParams,
 };
 
-export const appDestinationsSchema = {
-  params: appIdParams,
-  query: z.object({ cursor: z.string().min(1).max(2048).optional() }),
-};
-
 export const oauthStartSchema = {
   params: appIdParams,
   query: z.object({ mode: z.string().optional(), return_to: z.string().optional() }),
